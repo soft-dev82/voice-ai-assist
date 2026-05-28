@@ -1,0 +1,7 @@
+PySide6
+faster-whisper
+sounddevice
+numpy
+pyttsx3
+# macOS needs the Cocoa bindings for pyttsx3's native voice driver.
+pyobjc-framework-Cocoa; sys_platform == "darwin"

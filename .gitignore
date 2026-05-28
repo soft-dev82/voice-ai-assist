@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Whisper model cache (downloaded at runtime; don't commit)
+models/
+
+# Packaging output
+build/
+dist/
+*.spec
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

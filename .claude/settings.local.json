@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 -m pip --version)",
+      "Bash(git --version)",
+      "Bash(python3 -m venv .venv)",
+      "Bash(./.venv/bin/python -m pip install --upgrade pip)",
+      "Bash(./.venv/bin/python *)",
+      "Bash(git init *)",
+      "Bash(git add *)",
+      "Bash(git -c user.email=\"ArmandZavala98@icloud.com\" -c user.name=\"Armand\" commit -q -m \"Phase 1 scaffold: PySide6 voice assistant \\(Whisper STT + system TTS\\)\")"
+    ]
+  }
+}
