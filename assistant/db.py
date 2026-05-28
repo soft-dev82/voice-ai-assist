@@ -33,6 +33,16 @@ def init():
             )
             """
         )
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS facts (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts      TEXT NOT NULL,
+                key     TEXT,            -- e.g. 'favorite color'; NULL for freeform notes
+                content TEXT NOT NULL    -- the value, or the note text
+            )
+            """
+        )
 
 
 def log_turn(role: str, content: str):
@@ -68,3 +78,52 @@ def last_turn_of(role: str) -> str | None:
             "SELECT content FROM turns WHERE role = ? ORDER BY id DESC LIMIT 1", (role,)
         ).fetchone()
     return row[0] if row else None
+
+
+def search_turns(term: str):
+    """User turns whose text contains `term` (oldest-first), as (role, content)."""
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT role, content FROM turns WHERE role='user' AND content LIKE ? "
+            "ORDER BY id ASC",
+            (f"%{term}%",),
+        ).fetchall()
+    return rows
+
+
+# --- facts / explicit memory ---
+def save_fact(content: str, key: str | None = None):
+    """Store a fact. If `key` is given, it replaces any prior fact with that key."""
+    with _connect() as c:
+        if key:
+            c.execute("DELETE FROM facts WHERE key = ?", (key,))
+        c.execute(
+            "INSERT INTO facts (ts, key, content) VALUES (?, ?, ?)",
+            (datetime.datetime.now().isoformat(timespec="seconds"), key, content),
+        )
+
+
+def get_fact(key: str) -> str | None:
+    with _connect() as c:
+        row = c.execute(
+            "SELECT content FROM facts WHERE key = ? ORDER BY id DESC LIMIT 1", (key,)
+        ).fetchone()
+    return row[0] if row else None
+
+
+def all_facts():
+    """All stored facts, oldest-first, as (key, content)."""
+    with _connect() as c:
+        rows = c.execute("SELECT key, content FROM facts ORDER BY id ASC").fetchall()
+    return rows
+
+
+def search_facts(term: str):
+    """Facts whose key or content contains `term`, as (key, content)."""
+    like = f"%{term}%"
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT key, content FROM facts WHERE content LIKE ? OR key LIKE ?",
+            (like, like),
+        ).fetchall()
+    return rows

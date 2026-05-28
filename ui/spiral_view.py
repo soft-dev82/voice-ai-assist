@@ -87,13 +87,12 @@ class SpiralView(QWidget):
         if self._mode == "response":
             # Response gets its own calm background (no bright core) so text reads.
             self._paint_response(p, rect, cx, cy)
-            return
-
-        self._paint_background(p, rect, cx, cy)
-        if self._mode == "thinking":
+        elif self._mode == "thinking":
+            # Only the thinking state shows the bright void core.
+            self._paint_background(p, rect, cx, cy)
             self._paint_spiral(p, rect, cx, cy)
         else:
-            self._paint_idle(p, rect)
+            self._paint_idle(p, rect, cx, cy)
 
     def _paint_background(self, p, rect, cx, cy):
         p.fillRect(rect, QColor(6, 14, 11))
@@ -108,11 +107,19 @@ class SpiralView(QWidget):
         p.setPen(QPen(QColor(24, 200, 130, 210), 2))
         p.drawEllipse(QPointF(cx, cy), 9, 9)
 
-    def _paint_idle(self, p, rect):
+    def _paint_idle(self, p, rect, cx, cy):
+        # Calm, even background with no bright center, so the greeting stays readable.
+        p.fillRect(rect, QColor(6, 16, 12))
+        radius = max(rect.width(), rect.height()) / 2
+        grad = QRadialGradient(cx, cy, radius)
+        grad.setColorAt(0.0, QColor(9, 30, 22))
+        grad.setColorAt(1.0, QColor(4, 11, 8))
+        p.fillRect(rect, grad)
+
         if not self._idle_hint:
             return
-        p.setPen(QColor(120, 180, 150))
-        p.setFont(QFont("Helvetica Neue", 15))
+        p.setPen(QColor(210, 240, 224))
+        p.setFont(QFont("Helvetica Neue", 16))
         p.drawText(rect.adjusted(40, 40, -40, -40),
                    Qt.AlignCenter | Qt.TextWordWrap, self._idle_hint)
 
