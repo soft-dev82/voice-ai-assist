@@ -39,8 +39,11 @@ class Recorder:
     def stop(self) -> np.ndarray:
         """Stop recording and return the captured audio as a 1-D float32 array."""
         if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass  # Audio driver glitches shouldn't take down the app.
             self._stream = None
         if not self._frames:
             return np.zeros(0, dtype=np.float32)

@@ -10,7 +10,7 @@ won't affect the UI or the rest of the app.
 
 import re
 
-from assistant import tasks
+from assistant import db, tasks
 
 
 class Brain:
@@ -22,6 +22,23 @@ class Brain:
             return "I didn't catch that. Could you say it again?"
 
         lowered = text.lower().strip()
+
+        # --- History-aware questions (powered by the local DB) ---
+        # The question the user just asked is logged BEFORE respond() runs, so
+        # excluding it (id-wise) isn't necessary here: the *earlier* first/last
+        # user turns are by definition before the current one.
+        if re.search(r"\b(beginning|first|originally|start|started)\b", lowered) and \
+           re.search(r"\b(ask|asked|asking|say|said|saying)\b", lowered):
+            first = db.first_turn_of("user")
+            return (f'At the start you said: "{first}".'
+                    if first else "I don't have any earlier conversation on record.")
+
+        if re.search(r"\b(last|previous|just)\b", lowered) and \
+           (re.search(r"\byou\s+(say|said|reply|replied|answer|answered)\b", lowered)
+            or re.search(r"\b(response|reply|answer)\b", lowered)):
+            last = db.last_turn_of("assistant")
+            return (f'I just said: "{last}".'
+                    if last else "I haven't said anything yet.")
 
         # --- Simple intent matching (placeholder for the LLM) ---
         if re.search(r"\b(time)\b", lowered):

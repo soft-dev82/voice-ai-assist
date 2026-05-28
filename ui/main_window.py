@@ -208,6 +208,8 @@ class MainWindow(QMainWindow):
         worker = TranscribeWorker(self._transcriber, audio)
         worker.finished.connect(self._on_transcribed)
         worker.failed.connect(self._on_transcribe_failed)
+        worker.finished.connect(self._cleanup_workers)
+        worker.failed.connect(self._cleanup_workers)
         self._workers.append(worker)
         worker.start()
 
@@ -252,6 +254,7 @@ class MainWindow(QMainWindow):
             # speak() call blocks until audio ends), plus a short guard delay so
             # the mic doesn't catch the audio tail / echo of its own voice.
             worker.finished.connect(self._resume_after_speaking)
+            worker.finished.connect(self._cleanup_workers)
             self._workers.append(worker)
             worker.start()
         elif self._continuous:
@@ -259,6 +262,10 @@ class MainWindow(QMainWindow):
 
     def _resume_after_speaking(self):
         QTimer.singleShot(600, self._start_listening_if_continuous)
+
+    def _cleanup_workers(self):
+        """Drop finished worker threads so the list doesn't grow without bound."""
+        self._workers = [w for w in self._workers if w.isRunning()]
 
     def closeEvent(self, event):
         # Stop the loop and release the mic/threads cleanly on quit.

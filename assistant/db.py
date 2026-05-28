@@ -50,3 +50,21 @@ def recent_turns(limit: int = 20):
             "SELECT role, content, ts FROM turns ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
     return list(reversed(rows))
+
+
+def first_turn_of(role: str) -> str | None:
+    """Earliest message ever stored for the given role ('user' or 'assistant')."""
+    with _connect() as c:
+        row = c.execute(
+            "SELECT content FROM turns WHERE role = ? ORDER BY id ASC LIMIT 1", (role,)
+        ).fetchone()
+    return row[0] if row else None
+
+
+def last_turn_of(role: str) -> str | None:
+    """Most recent message stored for the given role."""
+    with _connect() as c:
+        row = c.execute(
+            "SELECT content FROM turns WHERE role = ? ORDER BY id DESC LIMIT 1", (role,)
+        ).fetchone()
+    return row[0] if row else None
