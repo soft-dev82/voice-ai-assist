@@ -18,6 +18,14 @@ os.environ.setdefault("HF_HOME", MODEL_DIR)
 # Model size trades accuracy for speed/size: tiny < base < small < medium < large.
 # "base" is a good starting point on a laptop.
 WHISPER_MODEL = "base"
+
+# If the chosen Whisper model is already cached, force offline so STT never
+# touches the network (faster startup, and fully usable with no internet). A
+# fresh machine without the cache skips this and downloads normally on first use.
+_whisper_cache = os.path.join(MODEL_DIR, f"models--Systran--faster-whisper-{WHISPER_MODEL}")
+if os.path.isdir(_whisper_cache):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 # "cpu" works everywhere. On capable machines you can try "cuda" (NVIDIA) later.
 WHISPER_DEVICE = "cpu"
 # int8 keeps memory/CPU low; fine for "base".
