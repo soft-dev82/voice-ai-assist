@@ -14,6 +14,9 @@ from assistant import tasks
 
 
 class Brain:
+    def __init__(self, name: str = "Assistant"):
+        self.name = name
+
     def respond(self, text: str) -> str:
         if not text:
             return "I didn't catch that. Could you say it again?"
@@ -36,8 +39,11 @@ class Brain:
         if open_match:
             return tasks.open_app(open_match.group(1).strip().title())
 
+        if re.search(r"\b(your name|who are you)\b", lowered):
+            return f"I'm {self.name}, your assistant."
+
         if re.search(r"\b(hello|hi|hey)\b", lowered):
-            return "Hello! What can I do for you?"
+            return f"Hello! {self.name} here. What can I do for you?"
 
         if re.search(r"\b(thank you|thanks)\b", lowered):
             return "You're welcome."

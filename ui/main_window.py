@@ -1,31 +1,34 @@
-"""PySide6 main window wiring the voice loop together.
+"""PySide6 main window.
 
+Flow for every input (typed or spoken):
+    input -> spiral "thinking" animation -> reveal + speak the reply
 Heavy work (transcription, speaking) runs in worker threads so the UI never
-freezes. The flow:
-    click Talk -> record -> click Stop -> transcribe -> brain replies -> speak
-A text box offers the same loop without using your voice.
+freezes. A text box offers the same loop without using your voice.
 """
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 import config
+from assistant import store
 from assistant.brain import Brain
 from assistant.stt import Recorder, Transcriber
 from assistant.tts import Speaker
+from ui.spiral_view import SpiralView
 
 
 class TranscribeWorker(QThread):
     finished = Signal(str)
+    failed = Signal(str)
 
     def __init__(self, transcriber, audio):
         super().__init__()
@@ -33,8 +36,10 @@ class TranscribeWorker(QThread):
         self._audio = audio
 
     def run(self):
-        text = self._transcriber.transcribe(self._audio)
-        self.finished.emit(text)
+        try:
+            self.finished.emit(self._transcriber.transcribe(self._audio))
+        except Exception as exc:  # surface failures instead of dying silently
+            self.failed.emit(str(exc))
 
 
 class SpeakWorker(QThread):
@@ -50,26 +55,40 @@ class SpeakWorker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(config.APP_NAME)
-        self.resize(560, 640)
+        self._name = self._resolve_name()
+        self.setWindowTitle(self._name)
+        self.resize(600, 700)
 
         self._recorder = Recorder()
         self._transcriber = Transcriber()
-        self._brain = Brain()
+        self._brain = Brain(self._name)
         self._speaker = Speaker()
         self._recording = False
+        self._pending_reply = ""
         self._workers = []  # keep references so threads aren't garbage-collected
 
         self._build_ui()
-        self._add_message("Assistant", "Hi! Press Talk and speak, or type below.")
+
+    # --- naming ---
+    def _resolve_name(self) -> str:
+        name = store.get_assistant_name()
+        if name:
+            return name
+        text, ok = QInputDialog.getText(
+            self, "Name your assistant", "What would you like to name your assistant?"
+        )
+        name = text.strip() if ok and text.strip() else config.APP_NAME
+        store.set_assistant_name(name)
+        return name
 
     def _build_ui(self):
         central = QWidget()
         layout = QVBoxLayout(central)
 
-        self.log = QTextEdit()
-        self.log.setReadOnly(True)
-        layout.addWidget(self.log)
+        self.stage = SpiralView()
+        self.stage.set_idle_hint(f"Hi, I'm {self._name}.\nPress Talk and speak, or type below.")
+        self.stage.thinking_finished.connect(self._on_thinking_done)
+        layout.addWidget(self.stage)
 
         self.status = QLabel("Ready.")
         layout.addWidget(self.status)
@@ -90,11 +109,7 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
-    # --- Conversation display ---
-    def _add_message(self, who, text):
-        self.log.append(f"<b>{who}:</b> {text}")
-
-    # --- Voice path ---
+    # --- voice path ---
     def _toggle_recording(self):
         if not self._recording:
             self._recorder.start()
@@ -108,29 +123,38 @@ class MainWindow(QMainWindow):
             self.status.setText("Transcribing...")
             worker = TranscribeWorker(self._transcriber, audio)
             worker.finished.connect(self._on_transcribed)
+            worker.failed.connect(self._on_transcribe_failed)
             self._workers.append(worker)
             worker.start()
 
     def _on_transcribed(self, text):
-        if not text:
-            self.status.setText("Didn't catch that.")
+        if not text.strip():
+            self.status.setText("Didn't catch that. Try again.")
             return
-        self._add_message("You", text)
         self._handle(text)
 
-    # --- Text path ---
+    def _on_transcribe_failed(self, message):
+        self.status.setText(f"Voice error: {message}")
+
+    # --- text path ---
     def _send_typed(self):
         text = self.text_input.text().strip()
         if not text:
             return
         self.text_input.clear()
-        self._add_message("You", text)
         self._handle(text)
 
-    # --- Shared: brain + speak ---
+    # --- shared: animate, then reveal + speak ---
     def _handle(self, text):
-        reply = self._brain.respond(text)
-        self._add_message("Assistant", reply)
+        # Compute the reply now; reveal it after the thinking animation finishes.
+        # (When the brain becomes a real LLM, run it in a thread during the spiral.)
+        self._pending_reply = self._brain.respond(text)
+        self.status.setText("Thinking...")
+        self.stage.start_thinking(text)
+
+    def _on_thinking_done(self):
+        reply = self._pending_reply
+        self.stage.show_response(reply)
         self.status.setText("Ready.")
         worker = SpeakWorker(self._speaker, reply)
         self._workers.append(worker)

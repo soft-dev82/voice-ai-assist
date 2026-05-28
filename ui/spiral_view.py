@@ -1,0 +1,148 @@
+"""The signature 'thinking' stage.
+
+When the user submits input (typed or transcribed from speech), the words appear
+spread around an open space and then spiral inward, rotating and fading into a
+central void — visually representing the assistant taking time to think. When the
+animation completes, `thinking_finished` fires and the response is revealed in the
+same space.
+"""
+
+import math
+import random
+
+from PySide6.QtCore import Qt, QElapsedTimer, QPointF, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient
+from PySide6.QtWidgets import QWidget
+
+
+class SpiralView(QWidget):
+    thinking_finished = Signal()
+
+    DURATION_MS = 2600  # how long the "thinking" spiral runs
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(380)
+        self._words = []
+        self._seeds = []           # per-word (base_angle, stagger)
+        self._progress = 0.0
+        self._mode = "idle"        # idle | thinking | response
+        self._response = ""
+        self._idle_hint = ""
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)  # ~60 fps
+        self._timer.timeout.connect(self._tick)
+
+    # --- public API ---
+    def set_idle_hint(self, text: str):
+        self._idle_hint = text
+        if self._mode == "idle":
+            self.update()
+
+    def start_thinking(self, text: str):
+        self._words = text.split() or ["..."]
+        n = len(self._words)
+        self._seeds = []
+        for i in range(n):
+            base_angle = (i / n) * 2 * math.pi + random.uniform(-0.35, 0.35)
+            stagger = (i / max(1, n)) * 0.35   # words peel into the void in sequence
+            self._seeds.append((base_angle, stagger))
+        self._mode = "thinking"
+        self._progress = 0.0
+        self._response = ""
+        self._clock.restart()
+        self._timer.start()
+        self.update()
+
+    def show_response(self, text: str):
+        self._mode = "response"
+        self._response = text
+        self.update()
+
+    # --- animation driver ---
+    def _tick(self):
+        t = self._clock.elapsed() / self.DURATION_MS
+        if t >= 1.0:
+            self._progress = 1.0
+            self._timer.stop()
+            self.update()
+            self.thinking_finished.emit()
+            return
+        self._progress = t
+        self.update()
+
+    @staticmethod
+    def _ease(x: float) -> float:
+        # Accelerate as words approach the void.
+        return x * x * (3 - 2 * x) * x  # smoothstep, biased inward
+
+    # --- painting ---
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect()
+        cx, cy = rect.width() / 2, rect.height() / 2
+
+        self._paint_background(p, rect, cx, cy)
+
+        if self._mode == "response":
+            self._paint_response(p, rect)
+        elif self._mode == "thinking":
+            self._paint_spiral(p, rect, cx, cy)
+        else:
+            self._paint_idle(p, rect)
+
+    def _paint_background(self, p, rect, cx, cy):
+        p.fillRect(rect, QColor(12, 12, 18))
+        radius = max(rect.width(), rect.height()) / 2
+        grad = QRadialGradient(cx, cy, radius)
+        grad.setColorAt(0.0, QColor(46, 34, 82))
+        grad.setColorAt(0.18, QColor(22, 18, 40))
+        grad.setColorAt(1.0, QColor(12, 12, 18))
+        p.fillRect(rect, grad)
+        # The void core.
+        p.setBrush(QColor(0, 0, 0))
+        p.setPen(QPen(QColor(140, 105, 235, 200), 2))
+        p.drawEllipse(QPointF(cx, cy), 9, 9)
+
+    def _paint_idle(self, p, rect):
+        if not self._idle_hint:
+            return
+        p.setPen(QColor(150, 140, 180))
+        p.setFont(QFont("Helvetica Neue", 15))
+        p.drawText(rect.adjusted(40, 40, -40, -40),
+                   Qt.AlignCenter | Qt.TextWordWrap, self._idle_hint)
+
+    def _paint_spiral(self, p, rect, cx, cy):
+        max_radius = min(rect.width(), rect.height()) * 0.42
+        turns = 2.3
+        font = QFont("Helvetica Neue", 16)
+        p.setFont(font)
+        for word, (base_angle, stagger) in zip(self._words, self._seeds):
+            denom = max(0.0001, 1.0 - stagger)
+            lt = max(0.0, min(1.0, (self._progress - stagger) / denom))
+            e = self._ease(lt)
+            radius = max_radius * (1.0 - e)
+            angle = base_angle + lt * turns * 2 * math.pi
+            x = cx + radius * math.cos(angle)
+            y = cy + radius * math.sin(angle)
+            opacity = max(0.0, 1.0 - e)
+            scale = 0.45 + 0.55 * (1.0 - e)
+
+            p.save()
+            p.translate(x, y)
+            p.rotate(math.degrees(angle) + 90)
+            p.scale(scale, scale)
+            color = QColor(205, 188, 255)
+            color.setAlphaF(opacity)
+            p.setPen(color)
+            w = p.fontMetrics().horizontalAdvance(word)
+            p.drawText(int(-w / 2), 0, word)
+            p.restore()
+
+    def _paint_response(self, p, rect):
+        p.setPen(QColor(232, 230, 248))
+        p.setFont(QFont("Helvetica Neue", 18))
+        p.drawText(rect.adjusted(50, 50, -50, -50),
+                   Qt.AlignCenter | Qt.TextWordWrap, self._response)
