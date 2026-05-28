@@ -7,6 +7,7 @@ freezes. A text box offers the same loop without using your voice.
 """
 
 from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
@@ -78,6 +79,13 @@ class MainWindow(QMainWindow):
         self._silence_timer.timeout.connect(self._check_silence)
 
         self._build_ui()
+        self._build_menu()
+
+    def _build_menu(self):
+        quit_action = QAction("Quit", self)
+        quit_action.setShortcut(QKeySequence.Quit)  # Cmd+Q on macOS, Ctrl+Q elsewhere
+        quit_action.triggered.connect(self.close)
+        self.menuBar().addMenu("File").addAction(quit_action)
 
     # --- naming ---
     def _resolve_name(self) -> str:
@@ -150,6 +158,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.text_input)
         row.addWidget(send)
         layout.addLayout(row)
+
+        self.quit_button = QPushButton("Quit")
+        self.quit_button.clicked.connect(self.close)
+        layout.addWidget(self.quit_button)
 
         self.setCentralWidget(central)
 
@@ -236,11 +248,25 @@ class MainWindow(QMainWindow):
 
         if self._speak_enabled:
             worker = SpeakWorker(self._speaker, reply)
-            # In continuous mode, listen again once speaking finishes (so the
-            # assistant doesn't record its own voice).
-            worker.finished.connect(self._start_listening_if_continuous)
+            # In continuous mode, listen again only after speaking finishes (the
+            # speak() call blocks until audio ends), plus a short guard delay so
+            # the mic doesn't catch the audio tail / echo of its own voice.
+            worker.finished.connect(self._resume_after_speaking)
             self._workers.append(worker)
             worker.start()
         elif self._continuous:
-            # Muted: nothing to wait for, so resume listening shortly.
-            QTimer.singleShot(500, self._start_listening_if_continuous)
+            QTimer.singleShot(600, self._start_listening_if_continuous)
+
+    def _resume_after_speaking(self):
+        QTimer.singleShot(600, self._start_listening_if_continuous)
+
+    def closeEvent(self, event):
+        # Stop the loop and release the mic/threads cleanly on quit.
+        self._continuous = False
+        self._silence_timer.stop()
+        if self._recording:
+            self._recorder.stop()
+            self._recording = False
+        for t in self._workers:
+            t.wait(2000)
+        super().closeEvent(event)

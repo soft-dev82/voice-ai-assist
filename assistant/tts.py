@@ -1,8 +1,12 @@
 """Text-to-speech using the OS built-in voice.
 
-Phase 1 uses pyttsx3 (cross-platform: SAPI5 on Windows, NSSpeechSynthesizer on
-macOS). On macOS we fall back to the `say` command if pyttsx3 misbehaves, so the
-assistant always has a voice. Phase 2 will swap this module for voice cloning.
+We call the platform's native speech command (macOS `say`, Windows PowerShell
+SAPI) rather than pyttsx3. Reason: pyttsx3's engine, reused across threads,
+reliably speaks only once and doesn't block until audio finishes — which both
+silenced later replies and made continuous mode record the assistant's own voice.
+A subprocess is repeatable and blocks until speech truly ends, so the continuous
+loop knows exactly when it's safe to listen again. Phase 2 swaps this for voice
+cloning. (pyttsx3 remains the fallback on other platforms.)
 """
 
 import platform
@@ -13,44 +17,32 @@ import config
 
 class Speaker:
     def __init__(self):
-        self._engine = None
-        self._init_engine()
-
-    def _init_engine(self):
-        try:
-            import pyttsx3
-
-            self._engine = pyttsx3.init()
-            self._engine.setProperty("rate", config.TTS_RATE)
-            if config.TTS_VOICE:
-                self._engine.setProperty("voice", config.TTS_VOICE)
-        except Exception:
-            self._engine = None  # Fall back to platform command below.
+        self._system = platform.system()
 
     def speak(self, text: str):
+        """Speak `text`, blocking until the audio has finished playing."""
         if not text:
             return
-        if self._engine is not None:
-            try:
-                self._engine.say(text)
-                self._engine.runAndWait()
-                return
-            except Exception:
-                pass  # Fall through to platform fallback.
-        self._fallback_speak(text)
-
-    def _fallback_speak(self, text: str):
-        system = platform.system()
         try:
-            if system == "Darwin":
-                subprocess.run(["say", text], check=False)
-            elif system == "Windows":
-                # PowerShell SAPI as a last resort.
+            if self._system == "Darwin":
+                subprocess.run(["say", "-r", str(config.TTS_RATE), text], check=False)
+            elif self._system == "Windows":
+                escaped = text.replace("'", "''")  # PowerShell single-quote escaping
                 ps = (
                     "Add-Type -AssemblyName System.Speech; "
-                    "(New-Object System.Speech.Synthesis.SpeechSynthesizer)"
-                    f".Speak('{text.replace(chr(39), '')}')"
+                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    f"$s.Speak('{escaped}')"
                 )
-                subprocess.run(["powershell", "-Command", ps], check=False)
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False)
+            else:
+                self._speak_pyttsx3(text)
         except Exception:
             pass  # Speaking is best-effort; never crash the app over it.
+
+    def _speak_pyttsx3(self, text: str):
+        import pyttsx3
+
+        engine = pyttsx3.init()  # fresh engine each call avoids the reuse bug
+        engine.setProperty("rate", config.TTS_RATE)
+        engine.say(text)
+        engine.runAndWait()

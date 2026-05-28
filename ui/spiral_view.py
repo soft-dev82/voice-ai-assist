@@ -144,24 +144,19 @@ class SpiralView(QWidget):
             p.restore()
 
     def _paint_response(self, p, rect, cx, cy):
-        # Calm, even background — no bright center glow that washes out the text.
-        p.fillRect(rect, QColor(5, 13, 10))
-        radius = max(rect.width(), rect.height()) / 2
-        grad = QRadialGradient(cx, cy, radius)
-        grad.setColorAt(0.0, QColor(7, 38, 27))
-        grad.setColorAt(1.0, QColor(4, 11, 8))
-        p.fillRect(rect, grad)
+        # Flat dark background — no bright center glow, nothing bleeds through text.
+        p.fillRect(rect, QColor(6, 16, 12))
 
-        # Dark panel behind the text for guaranteed contrast.
+        # Solid (opaque) dark panel behind the text for guaranteed contrast.
         panel = rect.adjusted(34, 56, -34, -56)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 140))
+        p.setBrush(QColor(8, 22, 16))
         p.drawRoundedRect(panel, 18, 18)
-        p.setPen(QPen(QColor(24, 150, 100, 120), 1))
+        p.setPen(QPen(QColor(34, 170, 115, 160), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(panel, 18, 18)
 
-        p.setPen(QColor(222, 248, 234))
+        p.setPen(QColor(224, 250, 236))
         p.setFont(QFont("Helvetica Neue", 18))
         p.drawText(panel.adjusted(22, 22, -22, -22),
                    Qt.AlignCenter | Qt.TextWordWrap, self._response)
