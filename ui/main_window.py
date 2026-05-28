@@ -6,7 +6,7 @@ Heavy work (transcription, speaking) runs in worker threads so the UI never
 freezes. A text box offers the same loop without using your voice.
 """
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
@@ -67,6 +67,13 @@ class MainWindow(QMainWindow):
         self._pending_reply = ""
         self._workers = []  # keep references so threads aren't garbage-collected
 
+        # Silence detection: poll the mic level while recording and auto-stop.
+        self._silence_ms = 0
+        self._speech_seen = False
+        self._silence_timer = QTimer(self)
+        self._silence_timer.setInterval(100)
+        self._silence_timer.timeout.connect(self._check_silence)
+
         self._build_ui()
 
     # --- naming ---
@@ -114,18 +121,37 @@ class MainWindow(QMainWindow):
         if not self._recording:
             self._recorder.start()
             self._recording = True
+            self._silence_ms = 0
+            self._speech_seen = False
+            self._silence_timer.start()
             self.talk_button.setText("⏹  Stop")
             self.status.setText("Listening...")
         else:
-            audio = self._recorder.stop()
-            self._recording = False
-            self.talk_button.setText("\U0001F3A4  Talk")
-            self.status.setText("Transcribing...")
-            worker = TranscribeWorker(self._transcriber, audio)
-            worker.finished.connect(self._on_transcribed)
-            worker.failed.connect(self._on_transcribe_failed)
-            self._workers.append(worker)
-            worker.start()
+            self._finish_recording()
+
+    def _check_silence(self):
+        """Auto-stop after a stretch of quiet, once the user has actually spoken."""
+        if not self._recording:
+            return
+        if self._recorder.level() >= config.SILENCE_RMS:
+            self._speech_seen = True
+            self._silence_ms = 0
+        elif self._speech_seen:
+            self._silence_ms += self._silence_timer.interval()
+            if self._silence_ms >= config.SILENCE_HANG_MS:
+                self._finish_recording()
+
+    def _finish_recording(self):
+        self._silence_timer.stop()
+        audio = self._recorder.stop()
+        self._recording = False
+        self.talk_button.setText("\U0001F3A4  Talk")
+        self.status.setText("Transcribing...")
+        worker = TranscribeWorker(self._transcriber, audio)
+        worker.finished.connect(self._on_transcribed)
+        worker.failed.connect(self._on_transcribe_failed)
+        self._workers.append(worker)
+        worker.start()
 
     def _on_transcribed(self, text):
         if not text.strip():

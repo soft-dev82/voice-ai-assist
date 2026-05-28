@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QWidget
 class SpiralView(QWidget):
     thinking_finished = Signal()
 
-    DURATION_MS = 2600  # how long the "thinking" spiral runs
+    DURATION_MS = 4800  # how long the "thinking" spiral runs (slower = calmer)
 
     def __init__(self):
         super().__init__()
@@ -94,22 +94,22 @@ class SpiralView(QWidget):
             self._paint_idle(p, rect)
 
     def _paint_background(self, p, rect, cx, cy):
-        p.fillRect(rect, QColor(12, 12, 18))
+        p.fillRect(rect, QColor(6, 14, 11))
         radius = max(rect.width(), rect.height()) / 2
         grad = QRadialGradient(cx, cy, radius)
-        grad.setColorAt(0.0, QColor(46, 34, 82))
-        grad.setColorAt(0.18, QColor(22, 18, 40))
-        grad.setColorAt(1.0, QColor(12, 12, 18))
+        grad.setColorAt(0.0, QColor(8, 70, 48))    # deep emerald glow
+        grad.setColorAt(0.18, QColor(5, 34, 25))
+        grad.setColorAt(1.0, QColor(4, 12, 9))
         p.fillRect(rect, grad)
         # The void core.
         p.setBrush(QColor(0, 0, 0))
-        p.setPen(QPen(QColor(140, 105, 235, 200), 2))
+        p.setPen(QPen(QColor(24, 200, 130, 210), 2))
         p.drawEllipse(QPointF(cx, cy), 9, 9)
 
     def _paint_idle(self, p, rect):
         if not self._idle_hint:
             return
-        p.setPen(QColor(150, 140, 180))
+        p.setPen(QColor(120, 180, 150))
         p.setFont(QFont("Helvetica Neue", 15))
         p.drawText(rect.adjusted(40, 40, -40, -40),
                    Qt.AlignCenter | Qt.TextWordWrap, self._idle_hint)
@@ -134,7 +134,7 @@ class SpiralView(QWidget):
             p.translate(x, y)
             p.rotate(math.degrees(angle) + 90)
             p.scale(scale, scale)
-            color = QColor(205, 188, 255)
+            color = QColor(46, 220, 140)  # emerald, fading as it nears the void
             color.setAlphaF(opacity)
             p.setPen(color)
             w = p.fontMetrics().horizontalAdvance(word)
@@ -142,7 +142,7 @@ class SpiralView(QWidget):
             p.restore()
 
     def _paint_response(self, p, rect):
-        p.setPen(QColor(232, 230, 248))
+        p.setPen(QColor(216, 245, 230))
         p.setFont(QFont("Helvetica Neue", 18))
         p.drawText(rect.adjusted(50, 50, -50, -50),
                    Qt.AlignCenter | Qt.TextWordWrap, self._response)

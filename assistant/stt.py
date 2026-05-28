@@ -17,13 +17,16 @@ class Recorder:
     def __init__(self):
         self._frames = []
         self._stream = None
+        self._level = 0.0  # RMS of the most recent block, for silence detection
 
     def start(self):
         self._frames = []
+        self._level = 0.0
 
         def callback(indata, frames, time_info, status):
             # Copy because sounddevice reuses the buffer.
             self._frames.append(indata.copy())
+            self._level = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)))
 
         self._stream = sd.InputStream(
             samplerate=config.SAMPLE_RATE,
@@ -44,6 +47,10 @@ class Recorder:
         audio = np.concatenate(self._frames, axis=0).flatten()
         self._frames = []
         return audio
+
+    def level(self) -> float:
+        """RMS amplitude of the most recent audio block."""
+        return self._level
 
 
 class Transcriber:

@@ -27,6 +27,12 @@ WHISPER_COMPUTE_TYPE = "int8"
 SAMPLE_RATE = 16000  # Whisper expects 16 kHz mono
 CHANNELS = 1
 
+# --- Auto-stop on silence ---
+# After speech is detected, if the input stays quieter than SILENCE_RMS for
+# SILENCE_HANG_MS continuously, recording auto-stops and the task runs.
+SILENCE_RMS = 0.02          # ambient ~0.009, speech is much louder
+SILENCE_HANG_MS = 2500      # ~2.5 s of quiet ends the turn
+
 # --- Text-to-speech ---
 TTS_RATE = 175       # words per minute (pyttsx3)
 TTS_VOICE = None     # None = system default; set a voice id later if desired
