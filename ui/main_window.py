@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 import config
 from assistant import db, store
 from assistant.brain import Brain
+from assistant.log import log
 from assistant.stt import Recorder, Transcriber
 from assistant.tts import Speaker
 from ui.spiral_view import SpiralView
@@ -175,6 +176,7 @@ class MainWindow(QMainWindow):
     def _start_listening(self):
         if self._recording:
             return
+        log("ui: _start_listening")
         self._recorder.start()
         self._recording = True
         self._silence_ms = 0
@@ -200,6 +202,7 @@ class MainWindow(QMainWindow):
                 self._finish_recording()
 
     def _finish_recording(self):
+        log("ui: _finish_recording")
         self._silence_timer.stop()
         audio = self._recorder.stop()
         self._recording = False
@@ -235,6 +238,7 @@ class MainWindow(QMainWindow):
 
     # --- shared: animate, then reveal + speak ---
     def _handle(self, text):
+        log(f"ui: _handle {text!r}")
         db.log_turn("user", text)
         # Compute the reply now; reveal it after the thinking animation finishes.
         # (When the brain becomes a real LLM, run it in a thread during the spiral.)
@@ -243,6 +247,7 @@ class MainWindow(QMainWindow):
         self.stage.start_thinking(text)
 
     def _on_thinking_done(self):
+        log("ui: _on_thinking_done (reveal + speak)")
         reply = self._pending_reply
         db.log_turn("assistant", reply)
         self.stage.show_response(reply)
@@ -261,6 +266,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(600, self._start_listening_if_continuous)
 
     def _resume_after_speaking(self):
+        log("ui: _resume_after_speaking (scheduling re-listen)")
         QTimer.singleShot(600, self._start_listening_if_continuous)
 
     def _cleanup_workers(self):

@@ -13,6 +13,7 @@ import platform
 import subprocess
 
 import config
+from assistant.log import log
 
 
 class Speaker:
@@ -23,9 +24,11 @@ class Speaker:
         """Speak `text`, blocking until the audio has finished playing."""
         if not text:
             return
+        log(f"tts.speak: begin ({len(text)} chars)")
         try:
             if self._system == "Darwin":
-                subprocess.run(["say", "-r", str(config.TTS_RATE), text], check=False)
+                subprocess.run(["say", "-r", str(config.TTS_RATE), text],
+                               check=False, timeout=120)
             elif self._system == "Windows":
                 escaped = text.replace("'", "''")  # PowerShell single-quote escaping
                 ps = (
@@ -33,11 +36,13 @@ class Speaker:
                     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                     f"$s.Speak('{escaped}')"
                 )
-                subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False)
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                               check=False, timeout=120)
             else:
                 self._speak_pyttsx3(text)
-        except Exception:
-            pass  # Speaking is best-effort; never crash the app over it.
+        except Exception as exc:
+            log(f"tts.speak: error {exc}")
+        log("tts.speak: end")
 
     def _speak_pyttsx3(self, text: str):
         import pyttsx3

@@ -26,3 +26,6 @@ user_settings.json
 
 # Local conversation database (per-machine, may hold personal data)
 assistant_data.db
+
+# Diagnostic log
+assistant.log

@@ -9,6 +9,7 @@ import numpy as np
 import sounddevice as sd
 
 import config
+from assistant.log import log
 
 
 class Recorder:
@@ -20,6 +21,7 @@ class Recorder:
         self._level = 0.0  # RMS of the most recent block, for silence detection
 
     def start(self):
+        log("stt.Recorder.start: opening InputStream")
         self._frames = []
         self._level = 0.0
 
@@ -35,9 +37,11 @@ class Recorder:
             callback=callback,
         )
         self._stream.start()
+        log("stt.Recorder.start: stream started")
 
     def stop(self) -> np.ndarray:
         """Stop recording and return the captured audio as a 1-D float32 array."""
+        log("stt.Recorder.stop: stopping stream")
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -45,6 +49,7 @@ class Recorder:
             except Exception:
                 pass  # Audio driver glitches shouldn't take down the app.
             self._stream = None
+        log("stt.Recorder.stop: stream closed")
         if not self._frames:
             return np.zeros(0, dtype=np.float32)
         audio = np.concatenate(self._frames, axis=0).flatten()
@@ -77,6 +82,9 @@ class Transcriber:
     def transcribe(self, audio: np.ndarray) -> str:
         if audio.size == 0:
             return ""
+        log(f"stt.Transcriber.transcribe: begin ({audio.size} samples)")
         self._ensure_model()
         segments, _ = self._model.transcribe(audio, language="en")
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        log(f"stt.Transcriber.transcribe: done -> {text!r}")
+        return text
