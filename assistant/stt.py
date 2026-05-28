@@ -61,6 +61,7 @@ class Transcriber:
                 config.WHISPER_MODEL,
                 device=config.WHISPER_DEVICE,
                 compute_type=config.WHISPER_COMPUTE_TYPE,
+                download_root=config.MODEL_DIR,
             )
 
     def transcribe(self, audio: np.ndarray) -> str:

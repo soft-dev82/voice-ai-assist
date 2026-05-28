@@ -3,6 +3,17 @@
 Keep tunable settings here so the rest of the code reads from one place.
 """
 
+import os
+
+# --- Model cache ---
+# Keep downloaded models inside the project (gitignored) rather than ~/.cache,
+# which can end up owned by root and unreadable. Set before huggingface_hub is
+# ever imported so its token/cache paths point here. Cross-platform.
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+MODEL_DIR = os.path.join(PROJECT_ROOT, "models")
+os.makedirs(MODEL_DIR, exist_ok=True)
+os.environ.setdefault("HF_HOME", MODEL_DIR)
+
 # --- Speech-to-text (Whisper) ---
 # Model size trades accuracy for speed/size: tiny < base < small < medium < large.
 # "base" is a good starting point on a laptop.

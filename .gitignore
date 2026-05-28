@@ -20,3 +20,6 @@ dist/
 
 # Claude Code local settings
 .claude/
+
+# Local user settings (per-machine)
+user_settings.json
