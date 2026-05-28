@@ -1,16 +1,20 @@
-"""The brain: turn a user utterance into a spoken reply (and maybe an action).
+"""The brain: turn a user utterance into a reply.
 
-Phase 1 is a simple keyword matcher so the full voice loop works end-to-end.
-This is the seam where Phase 2 plugs in the hybrid LLM:
-  - local model (Ollama) for offline conversation / simple tasks
-  - cloud LLM API for heavy coding / debugging when online
-The public interface is just `respond(text) -> str`, so swapping the internals
-won't affect the UI or the rest of the app.
+Routing:
+  1. Explicit "remember ..." statements are always stored first, so facts persist
+     no matter which brain answers.
+  2. If an LLM provider is available (Ollama by default, or a configured cloud
+     endpoint), the question is answered by the model, with the user's stored
+     facts and recent conversation supplied as context (so it remembers).
+  3. Otherwise we fall back to the simple keyword brain so the app always replies.
+
+The public interface is just `respond(text) -> str`.
 """
 
 import re
 
-from assistant import db, tasks
+from assistant import db, llm, store, tasks
+from assistant.log import log
 
 
 class Brain:
@@ -21,21 +25,75 @@ class Brain:
         if not text:
             return "I didn't catch that. Could you say it again?"
 
-        lowered = text.lower().strip()
-
-        # --- Explicit memory: store, then recall (powered by the local DB) ---
+        # Always persist explicit memories, regardless of which brain answers.
         stored = self._maybe_remember(text)
         if stored:
             return stored
+
+        provider = self._select_provider()
+        if provider:
+            try:
+                return llm.chat(self._build_messages(text), **provider)
+            except Exception as exc:
+                log(f"brain: provider failed ({exc}); using keyword fallback")
+
+        return self._keyword_respond(text)
+
+    # --- provider selection ---
+    def _select_provider(self):
+        s = store.get_brain_settings()
+        mode = s["brain_mode"]
+        ollama = {"base_url": s["ollama_base_url"], "api_key": "ollama",
+                  "model": s["ollama_model"]}
+        cloud = {"base_url": s["cloud_base_url"], "api_key": s["cloud_api_key"],
+                 "model": s["cloud_model"]}
+        cloud_ok = bool(s["cloud_base_url"] and s["cloud_model"])
+
+        if mode == "keyword":
+            return None
+        if mode == "cloud":
+            return cloud if cloud_ok else None
+        if mode == "local":
+            return ollama if llm.ollama_available(s["ollama_base_url"]) else None
+        # auto: Ollama is the default muscle; cloud only if local is unavailable.
+        if llm.ollama_available(s["ollama_base_url"]):
+            return ollama
+        if cloud_ok and llm.endpoint_reachable(s["cloud_base_url"]):
+            return cloud
+        return None
+
+    def _build_messages(self, text: str):
+        system = (
+            f"You are {self.name}, a helpful voice assistant running on the user's "
+            "computer. Keep answers concise and conversational, since they may be read "
+            "aloud. Use the known facts and recent conversation to remember context."
+        )
+        messages = [{"role": "system", "content": system}]
+
+        facts = db.all_facts()
+        if facts:
+            lines = [f"- {k}: {c}" if k else f"- {c}" for k, c in facts]
+            messages.append({"role": "system",
+                             "content": "Known facts about the user:\n" + "\n".join(lines)})
+
+        history = db.recent_turns(20)
+        for role, content, _ in history:
+            messages.append({"role": "user" if role == "user" else "assistant",
+                             "content": content})
+        # The current user turn is logged before respond() runs, so it's usually the
+        # last history entry; append it only if it isn't already there.
+        if not history or history[-1][1] != text:
+            messages.append({"role": "user", "content": text})
+        return messages
+
+    # --- keyword fallback brain ---
+    def _keyword_respond(self, text: str) -> str:
+        lowered = text.lower().strip()
 
         recalled = self._maybe_recall(text, lowered)
         if recalled:
             return recalled
 
-        # --- History-aware questions (powered by the local DB) ---
-        # The question the user just asked is logged BEFORE respond() runs, so
-        # excluding it (id-wise) isn't necessary here: the *earlier* first/last
-        # user turns are by definition before the current one.
         if re.search(r"\b(beginning|first|originally|start|started)\b", lowered) and \
            re.search(r"\b(ask|asked|asking|say|said|saying)\b", lowered):
             first = db.first_turn_of("user")
@@ -49,7 +107,6 @@ class Brain:
             return (f'I just said: "{last}".'
                     if last else "I haven't said anything yet.")
 
-        # --- Simple intent matching (placeholder for the LLM) ---
         if re.search(r"\b(time)\b", lowered):
             return tasks.get_time()
 
@@ -74,7 +131,6 @@ class Brain:
         if re.search(r"\b(thank you|thanks)\b", lowered):
             return "You're welcome."
 
-        # Default: acknowledge. The LLM brain will replace this with real answers.
         return f"You said: {text}. I can't fully handle that yet, but I'm learning."
 
     # --- memory helpers ---
@@ -93,8 +149,6 @@ class Brain:
             db.save_fact(fact)
             return f"Got it — I'll remember: {fact}."
 
-        # Bare statements like "my favorite color is green" (short keys only, to
-        # avoid storing conversational filler like "my day is going great").
         kv = re.match(r"my\s+(.+?)\s+(?:is|are)\s+(.+)", t, re.IGNORECASE)
         if kv and len(kv.group(1).split()) <= 4:
             key, val = kv.group(1).strip().lower(), kv.group(2).strip().rstrip(".")
@@ -107,7 +161,6 @@ class Brain:
         """Answer recall questions from stored facts / history. Returns text or None."""
         t = text.strip()
 
-        # "what is my X" / "what's my X" / "what are my X"
         q = re.match(r"what(?:'s| is| are)?\s+my\s+(.+?)\s*\??$", t, re.IGNORECASE)
         if q:
             key = q.group(1).strip().lower()
@@ -115,7 +168,6 @@ class Brain:
             return (f"Your {key} is {val}." if val
                     else f"I don't have anything saved about your {key} yet.")
 
-        # "what do you remember about X" / "what did I say about X" / "do you remember X"
         s = (re.search(r"(?:remember|know|said?|say)\s+about\s+(.+?)\s*\??$", t, re.IGNORECASE)
              or re.match(r"do you remember\s+(.+?)\s*\??$", t, re.IGNORECASE))
         if s:
@@ -127,7 +179,6 @@ class Brain:
                 return "Here's what I have: " + "; ".join(uniq) + "."
             return f"I don't have anything saved about {term}."
 
-        # "what do you remember" / "what do you know about me" / "what have I told you"
         if (re.search(r"what do you (remember|know)", lowered)
                 or "what have i told you" in lowered):
             facts = db.all_facts()

@@ -25,7 +25,24 @@ from assistant.brain import Brain
 from assistant.log import log
 from assistant.stt import Recorder, Transcriber
 from assistant.tts import Speaker
+from ui.settings_dialog import SettingsDialog
 from ui.spiral_view import SpiralView
+
+
+class BrainWorker(QThread):
+    done = Signal(str)
+
+    def __init__(self, brain, text):
+        super().__init__()
+        self._brain = brain
+        self._text = text
+
+    def run(self):
+        try:
+            self.done.emit(self._brain.respond(self._text))
+        except Exception as exc:  # brain already falls back, but never crash
+            log(f"BrainWorker error: {exc}")
+            self.done.emit("Sorry, something went wrong while thinking.")
 
 
 class TranscribeWorker(QThread):
@@ -67,11 +84,16 @@ class MainWindow(QMainWindow):
         self._brain = Brain(self._name)
         self._speaker = Speaker()
         self._recording = False
-        self._pending_reply = ""
         self._speak_enabled = True   # voice output on by default
         self._continuous = False     # hands-free listen-respond loop
         self._speaking = False       # don't open the mic while talking
         self._workers = []  # keep references so threads aren't garbage-collected
+
+        # Reveal coordination: the reply (computed off-thread) is shown only once
+        # BOTH the thinking animation has finished and the reply has arrived.
+        self._reply = None
+        self._thinking_done = False
+        self._revealed = False
 
         # Silence detection: poll the mic level while recording and auto-stop.
         self._silence_ms = 0
@@ -84,10 +106,20 @@ class MainWindow(QMainWindow):
         self._build_menu()
 
     def _build_menu(self):
+        file_menu = self.menuBar().addMenu("File")
+
+        settings_action = QAction("Settings…", self)
+        settings_action.setShortcut(QKeySequence("Ctrl+,"))  # Cmd+, on macOS
+        settings_action.triggered.connect(self._open_settings)
+        file_menu.addAction(settings_action)
+
         quit_action = QAction("Quit", self)
         quit_action.setShortcut(QKeySequence.Quit)  # Cmd+Q on macOS, Ctrl+Q elsewhere
         quit_action.triggered.connect(self.close)
-        self.menuBar().addMenu("File").addAction(quit_action)
+        file_menu.addAction(quit_action)
+
+    def _open_settings(self):
+        SettingsDialog(self).exec()
 
     # --- naming ---
     def _resolve_name(self) -> str:
@@ -146,6 +178,10 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.speak_toggle)
         controls.addWidget(self.continuous_toggle)
         layout.addLayout(controls)
+
+        self.settings_button = QPushButton("⚙️  Settings")
+        self.settings_button.clicked.connect(self._open_settings)
+        controls.addWidget(self.settings_button)
 
         self.talk_button = QPushButton("\U0001F3A4  Talk")
         self.talk_button.clicked.connect(self._toggle_recording)
@@ -237,19 +273,41 @@ class MainWindow(QMainWindow):
         self.text_input.clear()
         self._handle(text)
 
-    # --- shared: animate, then reveal + speak ---
+    # --- shared: animate while thinking off-thread, then reveal + speak ---
     def _handle(self, text):
         log(f"ui: _handle {text!r}")
         db.log_turn("user", text)
-        # Compute the reply now; reveal it after the thinking animation finishes.
-        # (When the brain becomes a real LLM, run it in a thread during the spiral.)
-        self._pending_reply = self._brain.respond(text)
         self.status.setText("Thinking...")
+
+        # Reset reveal coordination and start both the animation and the brain.
+        self._reply = None
+        self._thinking_done = False
+        self._revealed = False
         self.stage.start_thinking(text)
 
+        worker = BrainWorker(self._brain, text)
+        worker.done.connect(self._on_brain_done)
+        worker.done.connect(self._cleanup_workers)
+        self._workers.append(worker)
+        worker.start()
+
+    def _on_brain_done(self, reply):
+        log("ui: _on_brain_done (reply ready)")
+        self._reply = reply
+        self._maybe_reveal()
+
     def _on_thinking_done(self):
-        log("ui: _on_thinking_done (reveal + speak)")
-        reply = self._pending_reply
+        log("ui: _on_thinking_done (animation finished)")
+        self._thinking_done = True
+        self._maybe_reveal()
+
+    def _maybe_reveal(self):
+        # Reveal only once both the animation has ended and the reply has arrived.
+        if self._revealed or not self._thinking_done or self._reply is None:
+            return
+        self._revealed = True
+        reply = self._reply
+        log("ui: reveal + speak")
         db.log_turn("assistant", reply)
         self.stage.show_response(reply)
         self.status.setText("Ready.")
