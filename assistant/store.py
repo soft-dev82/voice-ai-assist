@@ -6,6 +6,7 @@ its own settings without syncing them through Git.
 
 import json
 import os
+import secrets
 
 import config
 
@@ -65,6 +66,47 @@ def get_brain_settings() -> dict:
 def save_brain_settings(values: dict):
     data = _load()
     for k in BRAIN_DEFAULTS:
+        if k in values:
+            data[k] = values[k]
+    _save(data)
+
+
+# --- remote command server settings ---
+REMOTE_DEFAULTS = {
+    "remote_enabled": False,        # off until the user turns it on
+    "remote_host": "auto",          # 'auto' -> Tailscale IP, else 127.0.0.1
+    "remote_port": 8765,
+}
+
+
+def get_or_create_remote_token() -> str:
+    data = _load()
+    token = data.get("remote_token")
+    if not token:
+        token = secrets.token_urlsafe(24)
+        data["remote_token"] = token
+        _save(data)
+    return token
+
+
+def regenerate_remote_token() -> str:
+    data = _load()
+    token = secrets.token_urlsafe(24)
+    data["remote_token"] = token
+    _save(data)
+    return token
+
+
+def get_remote_settings() -> dict:
+    data = _load()
+    out = {k: data.get(k, default) for k, default in REMOTE_DEFAULTS.items()}
+    out["remote_token"] = get_or_create_remote_token()
+    return out
+
+
+def save_remote_settings(values: dict):
+    data = _load()
+    for k in REMOTE_DEFAULTS:
         if k in values:
             data[k] = values[k]
     _save(data)

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 import config
-from assistant import db, store
+from assistant import db, remote, store
 from assistant.brain import Brain
 from assistant.log import log
 from assistant.stt import Recorder, Transcriber
@@ -72,6 +72,10 @@ class SpeakWorker(QThread):
 
 
 class MainWindow(QMainWindow):
+    # Emitted from the remote server's background thread; delivered to the UI
+    # thread via Qt's queued connection so it's safe to touch widgets.
+    remote_command = Signal(str)
+
     def __init__(self):
         super().__init__()
         db.init()
@@ -102,8 +106,12 @@ class MainWindow(QMainWindow):
         self._silence_timer.setInterval(100)
         self._silence_timer.timeout.connect(self._check_silence)
 
+        self._remote = None
+        self.remote_command.connect(self._on_remote_command)
+
         self._build_ui()
         self._build_menu()
+        self._start_remote_if_enabled()
 
     def _build_menu(self):
         file_menu = self.menuBar().addMenu("File")
@@ -120,6 +128,38 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self):
         SettingsDialog(self).exec()
+        # Re-apply remote settings (may have been enabled/disabled or port changed).
+        self._stop_remote()
+        self._start_remote_if_enabled()
+
+    # --- remote command server ---
+    def _start_remote_if_enabled(self):
+        rs = store.get_remote_settings()
+        if not rs["remote_enabled"]:
+            return
+        host = remote.resolve_host(rs["remote_host"])
+        try:
+            self._remote = remote.RemoteServer(
+                host=host,
+                port=int(rs["remote_port"]),
+                token=rs["remote_token"],
+                on_command=self.remote_command.emit,  # thread-safe via signal
+            )
+            self._remote.start()
+            self.status.setText(f"Remote ON at {host}:{rs['remote_port']}")
+        except Exception as exc:
+            log(f"remote: failed to start ({exc})")
+            self.status.setText(f"Remote failed: {exc}")
+            self._remote = None
+
+    def _stop_remote(self):
+        if self._remote is not None:
+            self._remote.stop()
+            self._remote = None
+
+    def _on_remote_command(self, cmd):
+        # Runs on the UI thread; just surface what arrived (the server executes it).
+        self.status.setText(f"Remote ran: {cmd[:60]}")
 
     # --- naming ---
     def _resolve_name(self) -> str:
@@ -340,6 +380,7 @@ class MainWindow(QMainWindow):
         self._silence_timer.stop()
         self._recording = False
         self._recorder.close()  # the one and only stream close
+        self._stop_remote()
         for t in self._workers:
             t.wait(2000)
         super().closeEvent(event)
