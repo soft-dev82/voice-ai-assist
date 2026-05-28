@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import config
-from assistant import store
+from assistant import db, store
 from assistant.brain import Brain
 from assistant.stt import Recorder, Transcriber
 from assistant.tts import Speaker
@@ -55,6 +55,7 @@ class SpeakWorker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        db.init()
         self._name = self._resolve_name()
         self.setWindowTitle(self._name)
         self.resize(600, 700)
@@ -65,6 +66,8 @@ class MainWindow(QMainWindow):
         self._speaker = Speaker()
         self._recording = False
         self._pending_reply = ""
+        self._speak_enabled = True   # voice output on by default
+        self._continuous = False     # hands-free listen-respond loop
         self._workers = []  # keep references so threads aren't garbage-collected
 
         # Silence detection: poll the mic level while recording and auto-stop.
@@ -88,17 +91,51 @@ class MainWindow(QMainWindow):
         store.set_assistant_name(name)
         return name
 
+    def _welcome_hint(self) -> str:
+        """Greet, and offer to pick up where the user left off if there's history."""
+        recent = db.recent_turns(6)
+        last_user = next((c for r, c, _ in reversed(recent) if r == "user"), None)
+        if last_user:
+            return (f"Welcome back. I'm {self._name}.\n"
+                    f"Last time you said: “{last_user}”\n\n"
+                    f"Press Talk and speak, or type below.")
+        return f"Hi, I'm {self._name}.\nPress Talk and speak, or type below."
+
+    # --- voice/output toggles ---
+    def _on_speak_toggled(self, on: bool):
+        self._speak_enabled = on
+        self.speak_toggle.setText("\U0001F50A  Speak: On" if on else "\U0001F507  Speak: Off")
+
+    def _on_continuous_toggled(self, on: bool):
+        self._continuous = on
+        self.continuous_toggle.setText(
+            "\U0001F501  Continuous: On" if on else "\U0001F501  Continuous: Off")
+        if on and not self._recording:
+            self._start_listening()
+
     def _build_ui(self):
         central = QWidget()
         layout = QVBoxLayout(central)
 
         self.stage = SpiralView()
-        self.stage.set_idle_hint(f"Hi, I'm {self._name}.\nPress Talk and speak, or type below.")
+        self.stage.set_idle_hint(self._welcome_hint())
         self.stage.thinking_finished.connect(self._on_thinking_done)
         layout.addWidget(self.stage)
 
         self.status = QLabel("Ready.")
         layout.addWidget(self.status)
+
+        controls = QHBoxLayout()
+        self.speak_toggle = QPushButton("\U0001F50A  Speak: On")
+        self.speak_toggle.setCheckable(True)
+        self.speak_toggle.setChecked(True)
+        self.speak_toggle.toggled.connect(self._on_speak_toggled)
+        self.continuous_toggle = QPushButton("\U0001F501  Continuous: Off")
+        self.continuous_toggle.setCheckable(True)
+        self.continuous_toggle.toggled.connect(self._on_continuous_toggled)
+        controls.addWidget(self.speak_toggle)
+        controls.addWidget(self.continuous_toggle)
+        layout.addLayout(controls)
 
         self.talk_button = QPushButton("\U0001F3A4  Talk")
         self.talk_button.clicked.connect(self._toggle_recording)
@@ -119,15 +156,24 @@ class MainWindow(QMainWindow):
     # --- voice path ---
     def _toggle_recording(self):
         if not self._recording:
-            self._recorder.start()
-            self._recording = True
-            self._silence_ms = 0
-            self._speech_seen = False
-            self._silence_timer.start()
-            self.talk_button.setText("⏹  Stop")
-            self.status.setText("Listening...")
+            self._start_listening()
         else:
             self._finish_recording()
+
+    def _start_listening(self):
+        if self._recording:
+            return
+        self._recorder.start()
+        self._recording = True
+        self._silence_ms = 0
+        self._speech_seen = False
+        self._silence_timer.start()
+        self.talk_button.setText("⏹  Stop")
+        self.status.setText("Listening...")
+
+    def _start_listening_if_continuous(self):
+        if self._continuous and not self._recording:
+            self._start_listening()
 
     def _check_silence(self):
         """Auto-stop after a stretch of quiet, once the user has actually spoken."""
@@ -156,11 +202,14 @@ class MainWindow(QMainWindow):
     def _on_transcribed(self, text):
         if not text.strip():
             self.status.setText("Didn't catch that. Try again.")
+            # Keep the hands-free loop alive even after a silent take.
+            QTimer.singleShot(400, self._start_listening_if_continuous)
             return
         self._handle(text)
 
     def _on_transcribe_failed(self, message):
         self.status.setText(f"Voice error: {message}")
+        QTimer.singleShot(400, self._start_listening_if_continuous)
 
     # --- text path ---
     def _send_typed(self):
@@ -172,6 +221,7 @@ class MainWindow(QMainWindow):
 
     # --- shared: animate, then reveal + speak ---
     def _handle(self, text):
+        db.log_turn("user", text)
         # Compute the reply now; reveal it after the thinking animation finishes.
         # (When the brain becomes a real LLM, run it in a thread during the spiral.)
         self._pending_reply = self._brain.respond(text)
@@ -180,8 +230,17 @@ class MainWindow(QMainWindow):
 
     def _on_thinking_done(self):
         reply = self._pending_reply
+        db.log_turn("assistant", reply)
         self.stage.show_response(reply)
         self.status.setText("Ready.")
-        worker = SpeakWorker(self._speaker, reply)
-        self._workers.append(worker)
-        worker.start()
+
+        if self._speak_enabled:
+            worker = SpeakWorker(self._speaker, reply)
+            # In continuous mode, listen again once speaking finishes (so the
+            # assistant doesn't record its own voice).
+            worker.finished.connect(self._start_listening_if_continuous)
+            self._workers.append(worker)
+            worker.start()
+        elif self._continuous:
+            # Muted: nothing to wait for, so resume listening shortly.
+            QTimer.singleShot(500, self._start_listening_if_continuous)

@@ -84,11 +84,13 @@ class SpiralView(QWidget):
         rect = self.rect()
         cx, cy = rect.width() / 2, rect.height() / 2
 
-        self._paint_background(p, rect, cx, cy)
-
         if self._mode == "response":
-            self._paint_response(p, rect)
-        elif self._mode == "thinking":
+            # Response gets its own calm background (no bright core) so text reads.
+            self._paint_response(p, rect, cx, cy)
+            return
+
+        self._paint_background(p, rect, cx, cy)
+        if self._mode == "thinking":
             self._paint_spiral(p, rect, cx, cy)
         else:
             self._paint_idle(p, rect)
@@ -141,8 +143,25 @@ class SpiralView(QWidget):
             p.drawText(int(-w / 2), 0, word)
             p.restore()
 
-    def _paint_response(self, p, rect):
-        p.setPen(QColor(216, 245, 230))
+    def _paint_response(self, p, rect, cx, cy):
+        # Calm, even background — no bright center glow that washes out the text.
+        p.fillRect(rect, QColor(5, 13, 10))
+        radius = max(rect.width(), rect.height()) / 2
+        grad = QRadialGradient(cx, cy, radius)
+        grad.setColorAt(0.0, QColor(7, 38, 27))
+        grad.setColorAt(1.0, QColor(4, 11, 8))
+        p.fillRect(rect, grad)
+
+        # Dark panel behind the text for guaranteed contrast.
+        panel = rect.adjusted(34, 56, -34, -56)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 140))
+        p.drawRoundedRect(panel, 18, 18)
+        p.setPen(QPen(QColor(24, 150, 100, 120), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(panel, 18, 18)
+
+        p.setPen(QColor(222, 248, 234))
         p.setFont(QFont("Helvetica Neue", 18))
-        p.drawText(rect.adjusted(50, 50, -50, -50),
+        p.drawText(panel.adjusted(22, 22, -22, -22),
                    Qt.AlignCenter | Qt.TextWordWrap, self._response)
