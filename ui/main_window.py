@@ -70,6 +70,7 @@ class MainWindow(QMainWindow):
         self._pending_reply = ""
         self._speak_enabled = True   # voice output on by default
         self._continuous = False     # hands-free listen-respond loop
+        self._speaking = False       # don't open the mic while talking
         self._workers = []  # keep references so threads aren't garbage-collected
 
         # Silence detection: poll the mic level while recording and auto-stop.
@@ -174,7 +175,7 @@ class MainWindow(QMainWindow):
             self._finish_recording()
 
     def _start_listening(self):
-        if self._recording:
+        if self._recording or self._speaking:
             return
         log("ui: _start_listening")
         self._recorder.start()
@@ -254,6 +255,7 @@ class MainWindow(QMainWindow):
         self.status.setText("Ready.")
 
         if self._speak_enabled:
+            self._speaking = True
             worker = SpeakWorker(self._speaker, reply)
             # In continuous mode, listen again only after speaking finishes (the
             # speak() call blocks until audio ends), plus a short guard delay so
@@ -267,6 +269,7 @@ class MainWindow(QMainWindow):
 
     def _resume_after_speaking(self):
         log("ui: _resume_after_speaking (scheduling re-listen)")
+        self._speaking = False
         QTimer.singleShot(600, self._start_listening_if_continuous)
 
     def _cleanup_workers(self):
@@ -277,9 +280,8 @@ class MainWindow(QMainWindow):
         # Stop the loop and release the mic/threads cleanly on quit.
         self._continuous = False
         self._silence_timer.stop()
-        if self._recording:
-            self._recorder.stop()
-            self._recording = False
+        self._recording = False
+        self._recorder.close()  # the one and only stream close
         for t in self._workers:
             t.wait(2000)
         super().closeEvent(event)

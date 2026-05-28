@@ -3,6 +3,11 @@
 Two pieces, kept separate so each can be swapped independently:
   - Recorder: captures mic audio between start() and stop().
   - Transcriber: turns recorded audio into text via faster-whisper.
+
+The Recorder opens ONE long-lived InputStream and merely toggles whether it is
+collecting frames. Opening/closing a PortAudio stream every turn deadlocks
+CoreAudio on macOS (the app froze on stream.stop()), so the stream is closed
+exactly once — at shutdown, via close().
 """
 
 import numpy as np
@@ -13,22 +18,24 @@ from assistant.log import log
 
 
 class Recorder:
-    """Records mono audio at the configured sample rate until stopped."""
+    """Captures mic audio while 'collecting', backed by one persistent stream."""
 
     def __init__(self):
         self._frames = []
         self._stream = None
+        self._collecting = False
         self._level = 0.0  # RMS of the most recent block, for silence detection
 
-    def start(self):
-        log("stt.Recorder.start: opening InputStream")
-        self._frames = []
-        self._level = 0.0
+    def _ensure_stream(self):
+        if self._stream is not None:
+            return
+        log("stt.Recorder: opening persistent InputStream")
 
         def callback(indata, frames, time_info, status):
-            # Copy because sounddevice reuses the buffer.
-            self._frames.append(indata.copy())
-            self._level = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)))
+            block = indata.copy()  # sounddevice reuses the buffer
+            self._level = float(np.sqrt(np.mean(block.astype(np.float32) ** 2)))
+            if self._collecting:
+                self._frames.append(block)
 
         self._stream = sd.InputStream(
             samplerate=config.SAMPLE_RATE,
@@ -37,28 +44,39 @@ class Recorder:
             callback=callback,
         )
         self._stream.start()
-        log("stt.Recorder.start: stream started")
+        log("stt.Recorder: persistent stream started")
+
+    def start(self):
+        log("stt.Recorder.start: begin collecting")
+        self._ensure_stream()
+        self._frames = []
+        self._collecting = True
 
     def stop(self) -> np.ndarray:
-        """Stop recording and return the captured audio as a 1-D float32 array."""
-        log("stt.Recorder.stop: stopping stream")
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass  # Audio driver glitches shouldn't take down the app.
-            self._stream = None
-        log("stt.Recorder.stop: stream closed")
+        """Stop collecting and return the captured audio as a 1-D float32 array."""
+        self._collecting = False
         if not self._frames:
+            log("stt.Recorder.stop: collected 0 samples")
             return np.zeros(0, dtype=np.float32)
         audio = np.concatenate(self._frames, axis=0).flatten()
         self._frames = []
+        log(f"stt.Recorder.stop: collected {audio.size} samples")
         return audio
 
     def level(self) -> float:
         """RMS amplitude of the most recent audio block."""
         return self._level
+
+    def close(self):
+        """Close the audio stream. Call once, on app shutdown only."""
+        if self._stream is not None:
+            log("stt.Recorder.close: closing persistent stream")
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
 
 
 class Transcriber:
