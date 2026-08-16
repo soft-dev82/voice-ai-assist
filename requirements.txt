@@ -6,3 +6,25 @@ pyttsx3
 requests
 # macOS needs the Cocoa bindings for pyttsx3's native voice driver.
 pyobjc-framework-Cocoa; sys_platform == "darwin"
+
+# --- Phase 2: local neural voice cloning (Coqui XTTS v2) ---
+# Use the MAINTAINED idiap fork published as `coqui-tts` (import path still
+# `TTS`); the archived `TTS`/coqui-ai package caps at Python 3.11. The [cpu]
+# extra pulls a CPU build of torch/torchaudio (macOS + Windows both use CPU;
+# CUDA is a Linux/NVIDIA concern only). numpy stays >=1.26 so faster-whisper /
+# sounddevice are unaffected. XTTS v2's model license (CPML) is NON-COMMERCIAL —
+# fine for this personal app; do not ship commercially.
+coqui-tts[cpu]
+# Pin transformers to the 4.57 line: coqui-tts 0.27.x still imports
+# `isin_mps_friendly`, which transformers 5.x removed (import blows up otherwise).
+transformers>=4.57,<5
+# Pin torch/torchaudio to 2.8: from torch 2.9, coqui-tts requires the extra
+# `torchcodec` for audio IO, and torchcodec's prebuilt libs only support ffmpeg
+# 4–7 (a machine with ffmpeg 8 fails to load them). torch 2.8 keeps torchaudio's
+# built-in audio IO, so no torchcodec/ffmpeg-version coupling. Do NOT install
+# coqui-tts[codec] / torchcodec here.
+torch==2.8.0
+torchaudio==2.8.0
+# soundfile is used directly to read/write voice-sample wavs (coqui pulls it in,
+# but list it explicitly since our code imports it).
+soundfile

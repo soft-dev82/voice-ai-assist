@@ -110,3 +110,90 @@ def save_remote_settings(values: dict):
         if k in values:
             data[k] = values[k]
     _save(data)
+
+
+# --- voice cloning settings (Coqui XTTS v2) ---
+# Mirrors the BRAIN_/REMOTE_DEFAULTS style. `voice_profiles` maps a display name
+# to that profile's enrollment reference wav (plus metadata). `active_voice` is
+# the name currently used for synthesis; `voice_enabled` gates cloned voice on/off
+# (when off, or when no active profile/model is available, tts.py falls back to
+# the system say/SAPI voice — the app is never mute).
+VOICE_DEFAULTS = {
+    "voice_enabled": False,   # opt-in: system voice until the user records a sample
+    "active_voice": "",       # name of the active profile (empty = none yet)
+}
+
+
+def get_voice_settings() -> dict:
+    """Return voice toggles plus the full profiles map (name -> metadata)."""
+    data = _load()
+    out = {k: data.get(k, default) for k, default in VOICE_DEFAULTS.items()}
+    # Profiles live under their own key so they're never clobbered by the flat
+    # settings merge above.
+    out["voice_profiles"] = data.get("voice_profiles", {})
+    return out
+
+
+def save_voice_settings(values: dict):
+    """Persist the voice toggles (voice_enabled / active_voice) only."""
+    data = _load()
+    for k in VOICE_DEFAULTS:
+        if k in values:
+            data[k] = values[k]
+    _save(data)
+
+
+def list_voice_profiles() -> dict:
+    """Return the {name: {"wav": path, "created": iso, "language": code}} map."""
+    return _load().get("voice_profiles", {})
+
+
+def add_voice_profile(name: str, wav_path: str, language: str = "en") -> dict:
+    """Register (or overwrite) a named profile pointing at its reference wav.
+
+    Also makes the new profile active and enables cloned voice, since recording a
+    sample is a clear signal the user wants to use it.
+    """
+    import datetime
+
+    name = name.strip()
+    data = _load()
+    profiles = data.get("voice_profiles", {})
+    profiles[name] = {
+        "wav": wav_path,
+        "created": datetime.datetime.now().isoformat(timespec="seconds"),
+        "language": language,
+    }
+    data["voice_profiles"] = profiles
+    data["active_voice"] = name
+    data["voice_enabled"] = True
+    _save(data)
+    return profiles[name]
+
+
+def delete_voice_profile(name: str):
+    """Remove a profile. If it was active, clear the active selection."""
+    data = _load()
+    profiles = data.get("voice_profiles", {})
+    if name in profiles:
+        del profiles[name]
+        data["voice_profiles"] = profiles
+    if data.get("active_voice") == name:
+        data["active_voice"] = ""
+    _save(data)
+
+
+def set_active_voice(name: str):
+    """Switch the active profile (empty string clears it)."""
+    data = _load()
+    data["active_voice"] = name.strip()
+    _save(data)
+
+
+def get_active_voice_profile() -> dict | None:
+    """Return the active profile's metadata dict, or None if none/invalid."""
+    data = _load()
+    name = data.get("active_voice", "")
+    if not name:
+        return None
+    return data.get("voice_profiles", {}).get(name)

@@ -8,6 +8,9 @@ env/
 # Whisper model cache (downloaded at runtime; don't commit)
 models/
 
+# Recorded voice-enrollment samples + cached latents (personal; per-machine)
+voices/
+
 # Packaging output
 build/
 dist/
