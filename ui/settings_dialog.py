@@ -2,7 +2,8 @@
 
 Lets the user pick the brain mode and enter their own cloud API key / endpoint /
 model (provider-agnostic, OpenAI-compatible), the local Ollama settings, and
-configure the iPhone remote-control server (enable, port, secret token).
+configure the remote assistant server (enable, port, secret token) that lets an
+iPhone talk to the assistant over Tailscale via POST /ask.
 """
 
 import os
@@ -125,10 +126,10 @@ class SettingsDialog(QDialog):
         layout.addWidget(sep)
 
         rs = store.get_remote_settings()
-        layout.addWidget(QLabel("<b>Remote control (iPhone) — runs arbitrary shell</b>"))
+        layout.addWidget(QLabel("<b>Remote control (iPhone) — talk to your assistant</b>"))
 
         remote_form = QFormLayout()
-        self.remote_enabled = QCheckBox("Enable remote command server")
+        self.remote_enabled = QCheckBox("Enable remote assistant server")
         self.remote_enabled.setChecked(rs["remote_enabled"])
         remote_form.addRow(self.remote_enabled)
 
@@ -248,10 +249,20 @@ class SettingsDialog(QDialog):
                         "<tt>tailscale up</tt> on this Mac.")
         self.remote_info.setText(
             f"{ts_line}<br>"
-            f"iPhone Shortcut → POST to <b>http://{host}:{port}/command</b><br>"
-            f"Header <tt>Authorization: Bearer &lt;token above&gt;</tt>, "
-            f"JSON body <tt>{{\"cmd\": \"your shell command\"}}</tt>.<br>"
-            f"<i>Anyone with this token can run shell commands on your Mac — keep it secret.</i>"
+            f"<b>Talk to your assistant (recommended):</b> POST to "
+            f"<b>http://{host}:{port}/ask</b>, header "
+            f"<tt>Authorization: Bearer &lt;token above&gt;</tt>, JSON body "
+            f"<tt>{{\"text\": \"what time is it\"}}</tt>. Response "
+            f"<tt>{{\"reply\": \"…\", \"spoke\": true}}</tt>.<br>"
+            f"<b>iPhone Shortcut:</b> Dictate Text → Get Contents of URL (POST the "
+            f"URL above, add the Authorization header, JSON body key <tt>text</tt> = "
+            f"the dictated text) → Get Dictionary Value <tt>reply</tt> → Speak Text. "
+            f"Name it and Add to Siri to say “Hey Siri, ask my assistant.” Your iPhone "
+            f"must be on the same Tailscale tailnet.<br>"
+            f"<i>Legacy:</i> POST <tt>/command</tt> with <tt>{{\"cmd\": \"…\"}}</tt> "
+            f"still runs a raw shell command.<br>"
+            f"<i>This token gives full control of your Mac — the assistant can run "
+            f"commands on your behalf — so keep it secret.</i>"
         )
 
     def _on_save(self):

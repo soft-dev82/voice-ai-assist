@@ -6,6 +6,8 @@ Heavy work (transcription, speaking) runs in worker threads so the UI never
 freezes. A text box offers the same loop without using your voice.
 """
 
+import threading
+
 from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
@@ -75,6 +77,10 @@ class MainWindow(QMainWindow):
     # Emitted from the remote server's background thread; delivered to the UI
     # thread via Qt's queued connection so it's safe to touch widgets.
     remote_command = Signal(str)
+    # Emitted from a remote /ask request thread to speak the reply aloud on the
+    # Mac. Separate from remote_command so TTS runs off the request thread (the
+    # HTTP response returns immediately with the text, without waiting on audio).
+    remote_speak = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -107,7 +113,12 @@ class MainWindow(QMainWindow):
         self._silence_timer.timeout.connect(self._check_silence)
 
         self._remote = None
+        # Serializes Brain.respond() calls so a remote /ask and a local mic turn
+        # can't race on memory/history writes (db opens a fresh connection per
+        # call, so reads are safe, but there's no write serialization otherwise).
+        self._brain_lock = threading.Lock()
         self.remote_command.connect(self._on_remote_command)
+        self.remote_speak.connect(self._on_remote_speak)
 
         self._build_ui()
         self._build_menu()
@@ -144,6 +155,7 @@ class MainWindow(QMainWindow):
                 port=int(rs["remote_port"]),
                 token=rs["remote_token"],
                 on_command=self.remote_command.emit,  # thread-safe via signal
+                on_ask=self._handle_remote_ask,       # synchronous; returns the reply
             )
             self._remote.start()
             self.status.setText(f"Remote ON at {host}:{rs['remote_port']}")
@@ -160,6 +172,42 @@ class MainWindow(QMainWindow):
     def _on_remote_command(self, cmd):
         # Runs on the UI thread; just surface what arrived (the server executes it).
         self.status.setText(f"Remote ran: {cmd[:60]}")
+
+    def _handle_remote_ask(self, text: str):
+        """Answer a remote /ask by routing through the same Brain as the mic.
+
+        Runs on the remote server's request thread (NOT the UI thread), so it must
+        NOT touch Qt widgets directly — it returns the reply for the HTTP body and
+        hands any speaking off to the UI thread via the remote_speak signal.
+
+        We call Brain.respond() synchronously (the reply has to go back in the HTTP
+        response) under _brain_lock so it can't interleave with a local mic turn on
+        the shared memory/history store. History is logged with the exact same
+        db.log_turn helper the local path uses, so memory/history stays continuous.
+        Returns (reply, spoke) — `spoke` tells the phone whether the Mac played
+        audio, so the phone can decide to speak the text itself instead.
+        """
+        db.log_turn("user", text)
+        with self._brain_lock:
+            reply = self._brain.respond(text)
+        db.log_turn("assistant", reply)
+
+        spoke = False
+        if self._speak_enabled:
+            self.remote_speak.emit(reply)  # queued to the UI thread; speaks off-thread
+            spoke = True
+        return reply, spoke
+
+    def _on_remote_speak(self, reply: str):
+        # UI-thread slot: speak a remote reply aloud using the same worker/voice
+        # path as local replies, guarding the mic with _speaking so a continuous
+        # listen loop doesn't record the assistant's own voice.
+        self._speaking = True
+        worker = SpeakWorker(self._speaker, reply)
+        worker.finished.connect(self._resume_after_speaking)
+        worker.finished.connect(self._cleanup_workers)
+        self._workers.append(worker)
+        worker.start()
 
     # --- naming ---
     def _resolve_name(self) -> str:

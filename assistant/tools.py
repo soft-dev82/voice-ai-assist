@@ -103,6 +103,27 @@ _REGISTRY: dict[str, dict] = {
         },
         "handler": lambda name: tasks.open_app(name),
     },
+    "run_command": {
+        # The brain's direct hands on the machine. Registered as a normal tool so
+        # it works identically on the local mic path AND over the remote /ask
+        # endpoint — an approved remote user gets real machine control, not just a
+        # chat reply. Per the locked single-user-machine decision this auto-runs
+        # with no confirmation; the remote token + Tailscale boundary is the guard.
+        "description": (
+            "Run a shell command on the user's computer and return its output. Use "
+            "for machine control the other tools don't cover (files, system state, "
+            "launching CLI tools). The command runs immediately on macOS/Windows."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string",
+                            "description": "The exact shell command line to execute."},
+            },
+            "required": ["command"],
+        },
+        "handler": lambda command: tasks.run_command(command),
+    },
     "remember_fact": {
         "description": ("Save something the user wants remembered for later. "
                         "Optionally give a short key (e.g. 'favorite color') so it "
