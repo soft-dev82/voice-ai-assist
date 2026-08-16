@@ -1,0 +1,237 @@
+"""Tool registry: the single source of truth for actions the LLM brain can call.
+
+Why one registry: the native OpenAI function-calling path and the prompted-JSON
+fallback path (for models without native tool support) must advertise the *same*
+tools, or the two paths drift and the model gets confused. So both derive from
+the entries defined here:
+
+  * tool_specs()      -> the OpenAI `tools` array (native function-calling).
+  * prompt_tools_doc() -> a human/LLM-readable listing for the prompted-JSON
+                          system message.
+  * run_tool(name, args) -> execute a tool safely, returning a spoken-style
+                            string (never raises — the app must never go mute).
+
+The action handlers wrap the existing skills in assistant/tasks.py plus a few
+memory tools backed by assistant/db.py, so the LLM can remember/recall the same
+facts the keyword brain uses. Per the locked single-user-machine decision, LOCAL
+tools auto-run with no confirmation step.
+"""
+
+import json
+
+from assistant import db, tasks
+from assistant.log import log
+
+
+# --- memory tool handlers (thin wrappers over db.py so the LLM shares storage) ---
+def _remember_fact(content: str, key: str | None = None) -> str:
+    """Persist a fact. With a key it behaves like a keyed value (replaces prior)."""
+    content = (content or "").strip()
+    if not content:
+        return "There was nothing to remember."
+    key = (key or "").strip().lower() or None
+    db.save_fact(content, key=key)
+    if key:
+        return f"Got it — I'll remember that your {key} is {content}."
+    return f"Got it — I'll remember: {content}."
+
+
+def _recall_fact(key: str) -> str:
+    key = (key or "").strip().lower()
+    if not key:
+        return "Tell me which detail you'd like me to recall."
+    val = db.get_fact(key)
+    return (f"Your {key} is {val}." if val
+            else f"I don't have anything saved about your {key} yet.")
+
+
+def _list_facts() -> str:
+    facts = db.all_facts()
+    if not facts:
+        return "You haven't told me anything to remember yet."
+    parts = [f"your {k} is {c}" if k else c for k, c in facts]
+    return "Here's what I remember: " + "; ".join(parts) + "."
+
+
+def _search_memory(term: str) -> str:
+    term = (term or "").strip()
+    if not term:
+        return "Give me a word or topic to search your memory for."
+    hits = [c for _, c in db.search_facts(term)]
+    hits += [c for _, c in db.search_turns(term)]
+    if hits:
+        uniq = list(dict.fromkeys(hits))[:5]
+        return "Here's what I found: " + "; ".join(uniq) + "."
+    return f"I don't have anything saved about {term}."
+
+
+# --- the registry -------------------------------------------------------------
+# Each entry: name -> {description, parameters (JSON Schema), handler}. The
+# handler signature must accept exactly the schema's properties as kwargs.
+# Schemas are kept minimal/standard so the same spec is accepted by both Ollama
+# and stricter cloud endpoints.
+_REGISTRY: dict[str, dict] = {
+    "get_time": {
+        "description": "Get the current local time.",
+        "parameters": {"type": "object", "properties": {}},
+        "handler": lambda: tasks.get_time(),
+    },
+    "get_date": {
+        "description": "Get today's date.",
+        "parameters": {"type": "object", "properties": {}},
+        "handler": lambda: tasks.get_date(),
+    },
+    "web_search": {
+        "description": "Open the user's web browser and search the web for a query.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "What to search for. Empty just opens the browser."},
+            },
+        },
+        "handler": lambda query="": tasks.open_browser(query),
+    },
+    "open_app": {
+        "description": "Open a desktop application by name (e.g. Safari, Notes, Calculator).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "The application name."},
+            },
+            "required": ["name"],
+        },
+        "handler": lambda name: tasks.open_app(name),
+    },
+    "remember_fact": {
+        "description": ("Save something the user wants remembered for later. "
+                        "Optionally give a short key (e.g. 'favorite color') so it "
+                        "can be recalled by that key."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "The fact / value to store."},
+                "key": {"type": "string",
+                        "description": "Optional short label for the fact."},
+            },
+            "required": ["content"],
+        },
+        "handler": _remember_fact,
+    },
+    "recall_fact": {
+        "description": "Recall a previously saved fact by its key (e.g. 'favorite color').",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "The label of the fact to recall."},
+            },
+            "required": ["key"],
+        },
+        "handler": _recall_fact,
+    },
+    "list_facts": {
+        "description": "List everything the user has asked to be remembered.",
+        "parameters": {"type": "object", "properties": {}},
+        "handler": _list_facts,
+    },
+    "search_memory": {
+        "description": ("Search saved facts and past conversation for a word or topic "
+                        "and return matching snippets."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "term": {"type": "string", "description": "The word or topic to look for."},
+            },
+            "required": ["term"],
+        },
+        "handler": _search_memory,
+    },
+}
+
+
+def tool_names() -> list[str]:
+    return list(_REGISTRY.keys())
+
+
+def tool_specs() -> list[dict]:
+    """The OpenAI-format `tools` array for native function-calling."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": entry["description"],
+                "parameters": entry["parameters"],
+            },
+        }
+        for name, entry in _REGISTRY.items()
+    ]
+
+
+def prompt_tools_doc() -> str:
+    """A compact, LLM-readable tool listing for the prompted-JSON fallback.
+
+    Models without native tool support get this in a system message telling them
+    to emit a single JSON action object when they want to act.
+    """
+    lines = []
+    for name, entry in _REGISTRY.items():
+        props = entry["parameters"].get("properties", {})
+        required = set(entry["parameters"].get("required", []))
+        params = []
+        for pname in props:
+            params.append(pname if pname in required else f"{pname}?")
+        sig = f"{name}({', '.join(params)})"
+        lines.append(f"- {sig}: {entry['description']}")
+    return "\n".join(lines)
+
+
+def run_tool(name: str, args: dict | None = None) -> str:
+    """Execute a tool by name with a dict of arguments. Never raises.
+
+    Returns a spoken-style result string. Unknown tools, bad arg types, and
+    handler exceptions are all turned into a graceful message so the tool-call
+    loop can feed a result back to the model instead of crashing.
+    """
+    args = args or {}
+    entry = _REGISTRY.get(name)
+    if entry is None:
+        log(f"tools.run_tool: unknown tool {name!r}")
+        return f"I don't have a tool called {name}."
+    if not isinstance(args, dict):
+        return f"The arguments for {name} were not understood."
+
+    # Only pass through arguments the schema declares, so a chatty model that
+    # invents extra keys can't blow up the handler call.
+    allowed = set(entry["parameters"].get("properties", {}).keys())
+    kwargs = {k: v for k, v in args.items() if k in allowed}
+    try:
+        result = entry["handler"](**kwargs)
+        log(f"tools.run_tool: {name}({kwargs}) -> {str(result)[:80]!r}")
+        return str(result)
+    except TypeError as exc:
+        # Usually a missing required argument the model forgot to supply.
+        log(f"tools.run_tool: {name} bad args {kwargs}: {exc}")
+        return f"I couldn't run {name} — the details were incomplete."
+    except Exception as exc:  # noqa: BLE001 — tools must never crash the brain.
+        log(f"tools.run_tool: {name} failed: {exc}")
+        return f"Something went wrong while running {name}."
+
+
+def parse_args(raw) -> dict:
+    """Coerce a tool-call `arguments` value into a dict.
+
+    Native tool_calls carry `arguments` as a JSON *string* (per the OpenAI/Ollama
+    shape); a non-tool-tuned model may emit malformed JSON. Return {} on failure
+    so the caller degrades gracefully rather than raising.
+    """
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        log(f"tools.parse_args: could not parse arguments {raw!r}")
+        return {}

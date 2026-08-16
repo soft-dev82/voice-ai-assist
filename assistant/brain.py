@@ -13,8 +13,14 @@ The public interface is just `respond(text) -> str`.
 
 import re
 
-from assistant import db, llm, store, tasks
+import requests
+
+from assistant import db, llm, store, tasks, tools
 from assistant.log import log
+
+# Bound the tool-call loop so a stubborn model can't spin forever asking for
+# tools. A handful of rounds is plenty for chained actions.
+MAX_TOOL_ITERATIONS = 5
 
 
 class Brain:
@@ -33,11 +39,98 @@ class Brain:
         provider = self._select_provider()
         if provider:
             try:
-                return llm.chat(self._build_messages(text), **provider)
+                return self._llm_respond(text, provider)
             except Exception as exc:
                 log(f"brain: provider failed ({exc}); using keyword fallback")
 
         return self._keyword_respond(text)
+
+    # --- LLM brain with tool-calling -----------------------------------------
+    def _llm_respond(self, text: str, provider: dict) -> str:
+        """Answer via the LLM, letting it call tools, then narrate the result.
+
+        Strategy: use native OpenAI function-calling when the model supports it
+        (cached per base_url+model). If the endpoint rejects `tools` with the
+        "does not support tools" signal, fall through to a prompted-JSON action
+        protocol. Any hard failure bubbles up so respond() uses the keyword
+        brain — the offline path and memory features stay intact.
+        """
+        base_url, model = provider["base_url"], provider["model"]
+        supported = llm.get_cached_tool_support(base_url, model)
+
+        if supported is not False:
+            try:
+                return self._native_tool_loop(text, provider)
+            except requests.HTTPError as exc:
+                if llm.is_tools_unsupported_error(exc):
+                    log(f"brain: {model} lacks native tools; using prompted-JSON")
+                    llm.set_cached_tool_support(base_url, model, False)
+                else:
+                    raise
+
+        return self._prompted_tool_loop(text, provider)
+
+    def _native_tool_loop(self, text: str, provider: dict) -> str:
+        """Native function-calling loop: call -> run tools -> feed back -> repeat."""
+        base_url, model = provider["base_url"], provider["model"]
+        messages = self._build_messages(text)
+        specs = tools.tool_specs()
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            message = llm.chat(messages, tools=specs, **provider)
+            # First successful tool-turn proves the model supports native tools.
+            llm.set_cached_tool_support(base_url, model, True)
+
+            calls = llm.message_tool_calls(message)
+            if not calls:
+                return (message.get("content") or "").strip() or self._keyword_respond(text)
+
+            # Append the assistant's tool_calls message verbatim BEFORE the tool
+            # results (the API rejects the sequence otherwise). Keep content as-is
+            # (often null) — don't coerce to "".
+            messages.append(message)
+            for call in calls:
+                fn = call.get("function", {})
+                name = fn.get("name", "")
+                args = tools.parse_args(fn.get("arguments"))
+                result = tools.run_tool(name, args)
+                messages.append({"role": "tool", "tool_call_id": call["id"],
+                                 "content": result})
+
+        # Exhausted the loop; ask once more for a plain summary of what happened.
+        final = llm.chat(messages, **provider)
+        return final.strip() if isinstance(final, str) and final.strip() \
+            else self._keyword_respond(text)
+
+    def _prompted_tool_loop(self, text: str, provider: dict) -> str:
+        """Fallback for models with no native tools: JSON-action convention."""
+        messages = self._build_messages(text)
+        messages.insert(1, {"role": "system", "content": self._prompted_tools_system()})
+
+        for _ in range(MAX_TOOL_ITERATIONS):
+            reply = llm.chat(messages, **provider)
+            reply = reply.strip() if isinstance(reply, str) else ""
+            action = llm.parse_prompted_action(reply)
+            if not action:
+                # Plain prose -> this is the answer.
+                return reply or self._keyword_respond(text)
+
+            result = tools.run_tool(action["action"], action["args"])
+            # Feed the action + result back so the model narrates the outcome.
+            messages.append({"role": "assistant", "content": reply})
+            messages.append({"role": "user",
+                             "content": f"Action result: {result}\nNow answer the user."})
+
+        return self._keyword_respond(text)
+
+    def _prompted_tools_system(self) -> str:
+        return (
+            "You can take actions. When an action is needed, reply with ONLY a JSON "
+            "object on its own, no prose, of the form:\n"
+            '  {"action": "<tool_name>", "args": { ... }}\n'
+            "If no action is needed, reply normally in plain text. Never mix prose "
+            "and JSON.\n\nAvailable actions:\n" + tools.prompt_tools_doc()
+        )
 
     # --- provider selection ---
     def _select_provider(self):
