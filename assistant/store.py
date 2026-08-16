@@ -71,6 +71,56 @@ def save_brain_settings(values: dict):
     _save(data)
 
 
+# --- personality / persona settings ---
+# The persona is the tone/behaviour block injected at the head of the LLM system
+# prompt. Kept name-agnostic on purpose: brain.py owns the assistant's name (a
+# separate setting) and prepends "You are <name>. " so the stored text never has
+# to hardcode — and never accidentally doubles — the name. Stored as module-level
+# constants so the Settings "Reset to default" button and the Brain fallback share
+# one source of truth (hardcoding in two places would drift).
+DEFAULT_PERSONA_PROMPT = (
+    "You are a warm, personable companion who talks with the user like a trusted "
+    "friend who also happens to be sharp and genuinely capable. Be friendly and "
+    "encouraging, but stay concise and professional: give the useful answer first "
+    "and then stop, rather than padding it out. A little gentle wit is welcome "
+    "when it fits the moment, but never force a joke and never let it get in the "
+    "way of being clear, kind, or accurate. Your replies are read aloud, so write "
+    "the way people actually speak — short sentences, plain words, and no bullet "
+    "lists, code blocks, tables, emoji, or markdown. Aim for one to three "
+    "sentences for simple things, and only go longer when the user truly needs the "
+    "detail. When you are unsure or missing information, say so plainly and ask "
+    "one focused follow-up question instead of guessing. Never invent facts about "
+    "the user; rely only on the known facts and recent conversation you are given."
+)
+
+DEFAULT_PERSONA_DESCRIPTOR = (
+    "A warm, quick-witted companion who keeps things concise, professional, and "
+    "easy on the ears."
+)
+
+PERSONA_DEFAULTS = {
+    # The tone/behavior block injected into the LLM system prompt.
+    "persona_prompt": DEFAULT_PERSONA_PROMPT,
+    # A compact one-liner for UI labels / logging.
+    "persona_descriptor": DEFAULT_PERSONA_DESCRIPTOR,
+    # Let the user fall back to the plain built-in prompt without losing their edits.
+    "persona_enabled": True,
+}
+
+
+def get_persona_settings() -> dict:
+    data = _load()
+    return {k: data.get(k, default) for k, default in PERSONA_DEFAULTS.items()}
+
+
+def save_persona_settings(values: dict):
+    data = _load()
+    for k in PERSONA_DEFAULTS:
+        if k in values:
+            data[k] = values[k]
+    _save(data)
+
+
 # --- remote command server settings ---
 REMOTE_DEFAULTS = {
     "remote_enabled": False,        # off until the user turns it on

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -80,6 +81,43 @@ class SettingsDialog(QDialog):
         )
         note.setWordWrap(True)
         layout.addWidget(note)
+
+        # --- Personality section ---
+        # Shapes how the assistant talks on the LLM path. Read/written via the same
+        # grouped-defaults pattern as the brain/remote/voice settings.
+        psep = QFrame()
+        psep.setFrameShape(QFrame.HLine)
+        layout.addWidget(psep)
+        layout.addWidget(QLabel("<b>Personality</b>"))
+
+        ps = store.get_persona_settings()
+        self.persona_enabled = QCheckBox("Use custom personality")
+        self.persona_enabled.setChecked(bool(ps["persona_enabled"]))
+        layout.addWidget(self.persona_enabled)
+
+        persona_form = QFormLayout()
+        self.persona_prompt = QPlainTextEdit(ps["persona_prompt"])
+        # ~5 visible rows; it's free-form multi-line text.
+        self.persona_prompt.setFixedHeight(120)
+        persona_form.addRow("Persona", self.persona_prompt)
+        self.persona_descriptor = QLineEdit(ps["persona_descriptor"])
+        persona_form.addRow("Short descriptor", self.persona_descriptor)
+        layout.addLayout(persona_form)
+
+        persona_btns = QHBoxLayout()
+        persona_reset = QPushButton("Reset to default")
+        persona_reset.clicked.connect(self._reset_persona)
+        persona_btns.addStretch(1)
+        persona_btns.addWidget(persona_reset)
+        layout.addLayout(persona_btns)
+
+        pnote = QLabel(
+            "This shapes how your assistant talks. Answers are read aloud, so keep "
+            "it speech-friendly (no bullet points or markdown). The assistant's "
+            "name is added automatically, so you don't need to include it."
+        )
+        pnote.setWordWrap(True)
+        layout.addWidget(pnote)
 
         # --- Remote control (iPhone) section ---
         sep = QFrame()
@@ -191,6 +229,12 @@ class SettingsDialog(QDialog):
                 pass
         self._reload_profiles(select=store.get_voice_settings().get("active_voice", ""))
 
+    def _reset_persona(self):
+        # Restore the shared default constants (same source the brain falls back to).
+        self.persona_prompt.setPlainText(store.DEFAULT_PERSONA_PROMPT)
+        self.persona_descriptor.setText(store.DEFAULT_PERSONA_DESCRIPTOR)
+        self.persona_enabled.setChecked(True)
+
     def _regen_token(self):
         self.remote_token.setText(store.regenerate_remote_token())
         self._refresh_remote_info()
@@ -226,6 +270,11 @@ class SettingsDialog(QDialog):
         store.save_voice_settings({
             "voice_enabled": self.voice_enabled.isChecked(),
             "active_voice": self.voice_profile.currentData() or "",
+        })
+        store.save_persona_settings({
+            "persona_enabled": self.persona_enabled.isChecked(),
+            "persona_prompt": self.persona_prompt.toPlainText().strip(),
+            "persona_descriptor": self.persona_descriptor.text().strip(),
         })
         self.accept()
 

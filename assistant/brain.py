@@ -156,11 +156,33 @@ class Brain:
         return None
 
     def _build_messages(self, text: str):
-        system = (
-            f"You are {self.name}, a helpful voice assistant running on the user's "
-            "computer. Keep answers concise and conversational, since they may be read "
-            "aloud. Use the known facts and recent conversation to remember context."
-        )
+        # Persona leads the system prompt. Read fresh from the store every turn so
+        # edits in Settings take effect on the next utterance with no restart. This
+        # only affects the LLM path; the keyword fallback replies are canned and
+        # stay untouched, so the offline path is unchanged. The persona itself tells
+        # the model to lean on the known-facts and history blocks appended below, so
+        # those must stay exactly as-is (removing them would break memory).
+        p = store.get_persona_settings()
+        persona = (p.get("persona_prompt") or "").strip()
+        if p.get("persona_enabled") and persona:
+            if "{name}" in persona:
+                # Power users can place the name themselves via a {name} token.
+                # Guard .format so a stray/unescaped brace in user text can't crash.
+                try:
+                    system = persona.format(name=self.name)
+                except (KeyError, IndexError, ValueError):
+                    system = f"You are {self.name}. " + persona
+            else:
+                # Keep the persona name-agnostic and prepend the name here, so the
+                # stored text never doubles the name.
+                system = f"You are {self.name}. " + persona
+        else:
+            system = (
+                f"You are {self.name}, a helpful voice assistant running on the "
+                "user's computer. Keep answers concise and conversational, since "
+                "they may be read aloud. Use the known facts and recent "
+                "conversation to remember context."
+            )
         messages = [{"role": "system", "content": system}]
 
         facts = db.all_facts()
