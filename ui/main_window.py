@@ -8,9 +8,10 @@ freezes. A text box offers the same loop without using your voice.
 
 import threading
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -253,6 +255,29 @@ class MainWindow(QMainWindow):
         self.stage.thinking_finished.connect(self._on_thinking_done)
         layout.addWidget(self.stage)
 
+        # The reply is shown in a scrollable panel (the spiral only paints the
+        # idle hint + thinking animation now). Long answers used to be clipped by
+        # the fixed-size painted panel with no way to scroll; this reads them fully
+        # and scrolls. It fades in on reveal, replacing the stage in the same slot.
+        self.response_view = QTextEdit()
+        self.response_view.setReadOnly(True)
+        self.response_view.setFrameStyle(0)
+        self.response_view.setMinimumHeight(self.stage.minimumHeight())
+        self.response_view.setStyleSheet(
+            "QTextEdit { background:#08160c; color:#e6faec; border:1px solid #22563b;"
+            " border-radius:16px; padding:24px; font-family:'Helvetica Neue';"
+            " font-size:18px; }")
+        self.response_view.hide()
+        layout.addWidget(self.response_view)
+
+        self._resp_opacity = QGraphicsOpacityEffect(self.response_view)
+        self.response_view.setGraphicsEffect(self._resp_opacity)
+        self._resp_fade = QPropertyAnimation(self._resp_opacity, b"opacity", self)
+        self._resp_fade.setDuration(450)
+        self._resp_fade.setStartValue(0.0)
+        self._resp_fade.setEndValue(1.0)
+        self._resp_fade.setEasingCurve(QEasingCurve.InOutCubic)
+
         self.status = QLabel("Ready.")
         layout.addWidget(self.status)
 
@@ -379,6 +404,10 @@ class MainWindow(QMainWindow):
         self.status.setText("Thinking...")
         self.progress.show()  # busy bar until the reply is revealed
 
+        # Swap the scrollable reply out and the animated stage back in.
+        self.response_view.hide()
+        self.stage.show()
+
         # Reset reveal coordination and start both the animation and the brain.
         self._reply = None
         self._thinking_done = False
@@ -409,7 +438,14 @@ class MainWindow(QMainWindow):
         reply = self._reply
         log("ui: reveal + speak")
         db.log_turn("assistant", reply)
+        # Stop the waiting animation, then show the reply in the scrollable panel.
         self.stage.show_response(reply)
+        self.stage.hide()
+        self.response_view.setPlainText(reply)
+        self.response_view.verticalScrollBar().setValue(0)  # start at the top
+        self.response_view.show()
+        self._resp_fade.stop()
+        self._resp_fade.start()  # gentle fade-in
         self.status.setText("Ready.")
         self.progress.hide()
 

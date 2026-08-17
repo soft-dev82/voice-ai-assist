@@ -167,8 +167,10 @@ def research(query: str = "", num_sites: int = 3) -> str:
         return f"I found sources for '{query}' but couldn't read any of them."
 
     header = ("You scanned these current web sources: " + ", ".join(sources) + ". "
-              "Synthesize ONE clear answer from them, and tell the user your answer "
-              "is based on current websites (naming a couple).\n\n")
+              "Give ONE concise answer synthesized from them, then end with a short "
+              "tag exactly like '(Sources: " + ", ".join(sources[:2]) + ")'. Do NOT "
+              "write a paragraph about the sources, say 'I searched', or mention "
+              "your training or knowledge cutoff — just the answer and that tag.\n\n")
     log(f"tasks.research: scanned {len(sources)} sites: {sources}")
     return header + "\n\n".join(blocks)
 
