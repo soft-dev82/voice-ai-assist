@@ -31,6 +31,23 @@ def _strip_html(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
 
 
+def _readable_text(html_body: str, limit: int) -> str:
+    """Turn a raw HTML page into clipped, whitespace-collapsed readable text."""
+    body = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html_body)
+    text = re.sub(r"\s+", " ", _strip_html(body)).strip()
+    return text[:limit]
+
+
+def _http_get_text(url: str, timeout: int = WEB_TIMEOUT) -> str:
+    """GET a URL (adding https:// if missing) and return the response body text.
+    Raises on network/HTTP error — callers decide how to degrade."""
+    if not re.match(r"(?i)^https?://", url):
+        url = "https://" + url
+    resp = requests.get(url, headers={"User-Agent": _UA}, timeout=timeout)
+    resp.raise_for_status()
+    return resp.text
+
+
 def get_time() -> str:
     now = datetime.datetime.now()
     return f"It's {now.strftime('%-I:%M %p')}."
@@ -90,6 +107,72 @@ def web_search(query: str = "", max_results: int = 4) -> str:
     return f"Web results for '{query}': " + " || ".join(results)
 
 
+def research(query: str = "", num_sites: int = 3) -> str:
+    """Scan MULTIPLE current web pages and return their readable text together.
+
+    Deeper than web_search: it searches, picks the top few DISTINCT organic
+    result sites (skipping sponsored ad links), fetches each page, and returns
+    their excerpts with the source domains labeled — so the model can synthesize
+    one answer across sources and cite them. The returned text opens with an
+    instruction to caveat that the answer is drawn from current websites. Use for
+    recommendations, comparisons, "best/top X", and anything needing more than a
+    one-line fact. Never raises — degrades to a clear message on failure.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "Tell me what to research."
+    num_sites = max(1, min(int(num_sites or 3), 4))
+    log(f"tasks.research: {query!r} (up to {num_sites} sites)")
+    try:
+        resp = requests.post("https://lite.duckduckgo.com/lite/",
+                             data={"q": query}, headers={"User-Agent": _UA},
+                             timeout=WEB_TIMEOUT)
+        resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        log(f"tasks.research: search FAILED {exc}")
+        return f"I couldn't reach the web to research {query}."
+
+    # Organic result links carry a direct http(s) href; sponsored ads point at
+    # duckduckgo.com/y.js — skip those. Keep one page per distinct domain.
+    pairs = re.findall(
+        r"<a[^>]*href=['\"]([^'\"]+)['\"][^>]*class=['\"]result-link['\"][^>]*>(.*?)</a>",
+        resp.text, re.S)
+    picks, seen = [], set()
+    for href, title in pairs:
+        if not href.startswith("http") or "duckduckgo.com/y.js" in href:
+            continue
+        domain = re.sub(r"^https?://(www\.)?", "", href).split("/")[0]
+        # Skip DuckDuckGo's own help/nav links (not organic results) and dupes.
+        if domain in seen or domain.endswith("duckduckgo.com"):
+            continue
+        seen.add(domain)
+        picks.append((href, _strip_html(title), domain))
+        if len(picks) >= num_sites:
+            break
+    if not picks:
+        return f"I searched for '{query}' but found no readable sources."
+
+    blocks, sources = [], []
+    for href, title, domain in picks:
+        try:
+            page = _http_get_text(href, timeout=8)
+        except Exception as exc:  # noqa: BLE001 — one bad page shouldn't sink the rest.
+            log(f"tasks.research: fetch FAILED {href}: {exc}")
+            continue
+        text = _readable_text(page, 700)
+        if text:
+            blocks.append(f"[{domain}] {title}: {text}")
+            sources.append(domain)
+    if not blocks:
+        return f"I found sources for '{query}' but couldn't read any of them."
+
+    header = ("You scanned these current web sources: " + ", ".join(sources) + ". "
+              "Synthesize ONE clear answer from them, and tell the user your answer "
+              "is based on current websites (naming a couple).\n\n")
+    log(f"tasks.research: scanned {len(sources)} sites: {sources}")
+    return header + "\n\n".join(blocks)
+
+
 def get_weather(location: str = "") -> str:
     """Return REAL current weather via wttr.in (no API key). Empty location uses
     the machine's IP-geolocated area. Returns a clear failure message on any
@@ -123,20 +206,16 @@ def fetch_url(url: str) -> str:
     url = (url or "").strip()
     if not url:
         return "Give me a URL to open."
-    if not re.match(r"(?i)^https?://", url):
-        url = "https://" + url
     log(f"tasks.fetch_url: {url!r}")
     try:
-        resp = requests.get(url, headers={"User-Agent": _UA}, timeout=WEB_TIMEOUT)
-        resp.raise_for_status()
+        page = _http_get_text(url)
     except Exception as exc:  # noqa: BLE001
         log(f"tasks.fetch_url: FAILED {exc}")
         return f"I couldn't fetch {url}."
-    body = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", resp.text)
-    text = re.sub(r"\s+", " ", _strip_html(body)).strip()
+    text = _readable_text(page, 1500)
     if not text:
         return "That page had no readable text."
-    return text[:1500] + (" …(truncated)" if len(text) > 1500 else "")
+    return text + (" …(truncated)" if len(text) == 1500 else "")
 
 
 def open_app(name: str) -> str:

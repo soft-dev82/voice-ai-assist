@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -255,6 +256,16 @@ class MainWindow(QMainWindow):
         self.status = QLabel("Ready.")
         layout.addWidget(self.status)
 
+        # Indeterminate "busy" bar shown while the brain works (which can take a
+        # while when it's scanning several websites). A moving bar makes it clear
+        # the assistant is thinking, not frozen. Range (0,0) = animated barber-pole.
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.hide()
+        layout.addWidget(self.progress)
+
         controls = QHBoxLayout()
         self.speak_toggle = QPushButton("\U0001F50A  Speak: On")
         self.speak_toggle.setCheckable(True)
@@ -366,6 +377,7 @@ class MainWindow(QMainWindow):
         log(f"ui: _handle {text!r}")
         db.log_turn("user", text)
         self.status.setText("Thinking...")
+        self.progress.show()  # busy bar until the reply is revealed
 
         # Reset reveal coordination and start both the animation and the brain.
         self._reply = None
@@ -399,6 +411,7 @@ class MainWindow(QMainWindow):
         db.log_turn("assistant", reply)
         self.stage.show_response(reply)
         self.status.setText("Ready.")
+        self.progress.hide()
 
         if self._speak_enabled:
             self._speaking = True

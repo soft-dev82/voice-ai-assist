@@ -114,6 +114,23 @@ _REGISTRY: dict[str, dict] = {
         },
         "handler": lambda location="": tasks.get_weather(location),
     },
+    "research": {
+        "description": (
+            "Scan MULTIPLE current websites and get their text back together, so "
+            "you can synthesize one well-rounded answer and cite sources. Prefer "
+            "this over web_search for recommendations, comparisons, 'best/top X', "
+            "reviews, or any question that benefits from more than one source. "
+            "When you answer from it, tell the user it's based on current websites."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to research."},
+            },
+            "required": ["query"],
+        },
+        "handler": lambda query="": tasks.research(query),
+    },
     "fetch_url": {
         "description": ("Fetch a specific web page and return its readable text, so "
                         "you can answer from the actual page content."),

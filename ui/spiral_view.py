@@ -27,6 +27,7 @@ class SpiralView(QWidget):
         self._seeds = []           # per-word (base_angle, stagger)
         self._progress = 0.0
         self._mode = "idle"        # idle | thinking | response
+        self._emitted = False      # thinking_finished fired for the current run
         self._response = ""
         self._idle_hint = ""
         self._clock = QElapsedTimer()
@@ -51,11 +52,14 @@ class SpiralView(QWidget):
         self._mode = "thinking"
         self._progress = 0.0
         self._response = ""
+        self._emitted = False   # has thinking_finished fired for this run yet?
         self._clock.restart()
         self._timer.start()
         self.update()
 
     def show_response(self, text: str):
+        # The reply landed — stop the waiting loop and reveal it.
+        self._timer.stop()
         self._mode = "response"
         self._response = text
         self.update()
@@ -64,10 +68,16 @@ class SpiralView(QWidget):
     def _tick(self):
         t = self._clock.elapsed() / self.DURATION_MS
         if t >= 1.0:
+            # The inward spiral is done. Fire thinking_finished ONCE so the reply
+            # can be revealed as soon as it's ready — but DON'T stop the timer.
+            # Keep ticking a gentle "waiting" pulse so a slow brain (e.g. scanning
+            # several websites) never leaves the stage looking frozen. show_response()
+            # stops the timer when the answer arrives.
             self._progress = 1.0
-            self._timer.stop()
+            if not self._emitted:
+                self._emitted = True
+                self.thinking_finished.emit()
             self.update()
-            self.thinking_finished.emit()
             return
         self._progress = t
         self.update()
@@ -149,6 +159,26 @@ class SpiralView(QWidget):
             w = p.fontMetrics().horizontalAdvance(word)
             p.drawText(int(-w / 2), 0, word)
             p.restore()
+
+        # Once the words have spiraled in, if we're still waiting on the reply,
+        # sweep a slim arc around the void so it reads as "still working," not hung.
+        if self._emitted:
+            self._paint_waiting(p, cx, cy)
+
+    def _paint_waiting(self, p, cx, cy):
+        elapsed = self._clock.elapsed()
+        # A 100°-ish arc rotating ~once per 1.2s.
+        start = int((elapsed / 1200.0 * 360) % 360) * 16
+        span = 100 * 16
+        # Gentle radius pulse so the void "breathes".
+        r = 24 + 4 * math.sin(elapsed / 500.0)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(46, 220, 140, 210), 3))
+        p.drawArc(int(cx - r), int(cy - r), int(2 * r), int(2 * r), start, span)
+        # A fainter counter-arc for a richer, orbiting feel.
+        p.setPen(QPen(QColor(24, 200, 130, 110), 2))
+        p.drawArc(int(cx - r), int(cy - r), int(2 * r), int(2 * r),
+                  (start + 180 * 16) % (360 * 16), span)
 
     def _paint_response(self, p, rect, cx, cy):
         # Flat dark background — no bright center glow, nothing bleeds through text.
