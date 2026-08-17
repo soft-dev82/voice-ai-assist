@@ -7,6 +7,7 @@ LLM brain can call these as tools.
 
 import datetime
 import html
+import os
 import platform
 import re
 import subprocess
@@ -218,6 +219,120 @@ def fetch_url(url: str) -> str:
     if not text:
         return "That page had no readable text."
     return text + (" …(truncated)" if len(text) == 1500 else "")
+
+
+def _split_items(items: str) -> list[str]:
+    """Split a user/model item blob (newlines, commas, or bullets) into a clean
+    list of individual item strings."""
+    parts = re.split(r"[\n,]+", items or "")
+    out = []
+    for p in parts:
+        p = p.strip().lstrip("-*•0123456789. )").strip()
+        if p:
+            out.append(p)
+    return out
+
+
+def create_note(title: str = "", content: str = "") -> str:
+    """CREATE a real note/list file on the user's Desktop and open it.
+
+    This is how the assistant actually BUILDS things (a grocery list, a to-do
+    list, notes) instead of just talking about them. The model supplies the
+    title and the content (e.g. the grocery items, one per line). Returns a
+    confirmation. Never raises.
+    """
+    title = (title or "Note").strip()
+    content = (content or "").strip()
+    if not content:
+        return "Tell me what to put in the list or note and I'll create it."
+    safe = re.sub(r"[^\w\- ]+", "", title).strip() or "Note"
+    dest = os.path.expanduser("~/Desktop")
+    if not os.path.isdir(dest):
+        dest = os.path.expanduser("~")
+    path = os.path.join(dest, f"{safe}.txt")
+    log(f"tasks.create_note: {path!r} ({len(content)} chars)")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"{title}\n{'=' * len(title)}\n\n{content}\n")
+    except Exception as exc:  # noqa: BLE001
+        log(f"tasks.create_note: FAILED {exc}")
+        return f"I couldn't save the note: {exc}"
+    if platform.system() == "Darwin":
+        try:
+            subprocess.Popen(["open", path])
+        except Exception:  # noqa: BLE001 — saving succeeded; opening is a bonus.
+            pass
+    return f"Done — I created '{title}' on your Desktop and opened it."
+
+
+def add_reminders(items: str = "", list_name: str = "Reminders") -> str:
+    """Add one or more items to the macOS Reminders app (creating the list if
+    needed), so a list like groceries syncs to the user's iPhone. `items` may be
+    newline- or comma-separated. Returns a confirmation. Never raises."""
+    parts = _split_items(items)
+    if not parts:
+        return "Tell me what to add and I'll put it in Reminders."
+    list_name = (list_name or "Reminders").strip() or "Reminders"
+    if platform.system() != "Darwin":
+        # Non-mac: fall back to a note file so the action still happens.
+        return create_note(list_name, "\n".join(f"- {p}" for p in parts))
+
+    def esc(s: str) -> str:
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+
+    script_lines = [
+        'tell application "Reminders"',
+        f'if not (exists list "{esc(list_name)}") then make new list with '
+        f'properties {{name:"{esc(list_name)}"}}',
+    ]
+    for item in parts:
+        script_lines.append(
+            f'tell list "{esc(list_name)}" to make new reminder with '
+            f'properties {{name:"{esc(item)}"}}')
+    script_lines.append("end tell")
+    script = "\n".join(script_lines)
+    log(f"tasks.add_reminders: {len(parts)} item(s) -> {list_name!r}")
+    try:
+        proc = subprocess.run(["osascript", "-e", script],
+                             capture_output=True, text=True, timeout=30)
+    except Exception as exc:  # noqa: BLE001
+        log(f"tasks.add_reminders: FAILED {exc}")
+        return f"I couldn't reach Reminders: {exc}"
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip()
+        log(f"tasks.add_reminders: osascript rc={proc.returncode} {err}")
+        return f"I couldn't add to Reminders: {err or 'permission denied'}"
+    preview = ", ".join(parts[:5]) + (" …" if len(parts) > 5 else "")
+    return f"Added {len(parts)} item(s) to your '{list_name}' list in Reminders: {preview}."
+
+
+def run_applescript(script: str) -> str:
+    """Run an arbitrary AppleScript via osascript — the assistant's macOS
+    automation superpower. AppleScript can control essentially ANY Mac app and
+    system function (Messages, Mail, Calendar, Music, Notes, Finder, System
+    Events for UI clicks, volume/brightness, etc.), so together with run_command
+    this lets the assistant do almost anything the user could do by hand. Returns
+    the script's output or a clear error. Never raises."""
+    script = (script or "").strip()
+    if not script:
+        return "There was no script to run."
+    if platform.system() != "Darwin":
+        return "AppleScript automation only works on macOS."
+    log(f"tasks.run_applescript: {script[:120]!r}")
+    try:
+        proc = subprocess.run(["osascript", "-e", script],
+                             capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "The automation timed out."
+    except Exception as exc:  # noqa: BLE001
+        log(f"tasks.run_applescript: FAILED {exc}")
+        return f"I couldn't run that automation: {exc}"
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    if proc.returncode == 0:
+        return f"Done. {out}".strip() if out else "Done."
+    log(f"tasks.run_applescript: rc={proc.returncode} {err}")
+    return f"That automation didn't work: {err or out or 'unknown error'}"
 
 
 def open_app(name: str) -> str:

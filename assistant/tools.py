@@ -156,6 +156,63 @@ _REGISTRY: dict[str, dict] = {
         },
         "handler": lambda query="": tasks.open_browser(query),
     },
+    "create_note": {
+        "description": (
+            "CREATE and save a real note or list (grocery list, to-do list, notes) "
+            "as a file on the user's Desktop and open it. Use this whenever the "
+            "user asks you to build/make/write a list or note — actually create it "
+            "with the items filled in; do NOT search the web or suggest apps."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string",
+                          "description": "The list/note title, e.g. 'Grocery List'."},
+                "content": {"type": "string",
+                            "description": "The body — e.g. the items, one per line."},
+            },
+            "required": ["title", "content"],
+        },
+        "handler": lambda title="", content="": tasks.create_note(title, content),
+    },
+    "add_reminders": {
+        "description": (
+            "Add item(s) to the macOS Reminders app (creating the named list if "
+            "needed) so they sync to the user's iPhone. Great for a grocery or "
+            "to-do list the user wants on their phone. Items can be comma- or "
+            "newline-separated."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "items": {"type": "string",
+                          "description": "Items to add, comma- or newline-separated."},
+                "list_name": {"type": "string",
+                              "description": "Which Reminders list, e.g. 'Groceries'. "
+                                             "Defaults to 'Reminders'."},
+            },
+            "required": ["items"],
+        },
+        "handler": lambda items="", list_name="Reminders": tasks.add_reminders(items, list_name),
+    },
+    "run_applescript": {
+        "description": (
+            "Run an AppleScript to control ANY Mac app or system function — send "
+            "an iMessage, create a calendar event, play music, adjust volume, "
+            "control Finder/Notes/Mail, click UI elements via System Events, etc. "
+            "Use this (or run_command) to accomplish ANY request that the other "
+            "tools don't directly cover. Provide a complete AppleScript."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "script": {"type": "string",
+                           "description": "The complete AppleScript to execute."},
+            },
+            "required": ["script"],
+        },
+        "handler": lambda script: tasks.run_applescript(script),
+    },
     "open_app": {
         "description": "Open a desktop application by name (e.g. Safari, Notes, Calculator).",
         "parameters": {
