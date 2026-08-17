@@ -121,15 +121,40 @@ def parse_prompted_action(text: str) -> dict | None:
     return None
 
 
+def _loads_lenient(cand: str):
+    """Parse a JSON-ish object dict, tolerating the malformed forms small models
+    emit: unquoted keys ({query: "x"}) and Python-style single quotes. Returns a
+    dict or None."""
+    import ast
+    import json
+
+    def _quote_bare_keys(s: str) -> str:
+        # {key:  or  ,key:  ->  {"key":  /  ,"key":  (only BARE keys — quoted
+        # keys start with " and won't match). Fixes {query:"x"} style output.
+        return re.sub(r'([{,]\s*)([A-Za-z_]\w*)(\s*:)', r'\1"\2"\3', s)
+
+    for loader in (json.loads,
+                   lambda s: json.loads(_quote_bare_keys(s)),
+                   ast.literal_eval):
+        try:
+            obj = loader(cand)
+        except Exception:  # noqa: BLE001 — try the next strategy.
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
 def salvage_tool_call(text: str):
-    """Recover a tool call a model dumped into its CONTENT as JSON instead of the
+    """Recover a tool call a model dumped into its CONTENT instead of the
     structured `tool_calls` field — a common small-model quirk (seen with
     llama3.1 on complex arguments). Returns (name, args_dict) or None.
 
-    Tolerates the several shapes models emit:
+    Tolerates the several shapes AND malformed JSON models emit:
       {"name": N, "parameters": {...}}   {"name": N, "arguments": {...}}
       {"function": {"name": N, "arguments": {...}}}
       {"action": N, "args": {...}}
+      plus unquoted keys ({query:"x"}) and single-quoted / Python-style dicts.
     Args given as a JSON string are decoded; anything unparseable yields {}.
     """
     import json
@@ -143,10 +168,7 @@ def salvage_tool_call(text: str):
         candidates.append(brace.group(0))
 
     for cand in candidates:
-        try:
-            obj = json.loads(cand)
-        except (json.JSONDecodeError, TypeError):
-            continue
+        obj = _loads_lenient(cand)
         if not isinstance(obj, dict):
             continue
         fn = obj.get("function")
@@ -161,10 +183,7 @@ def salvage_tool_call(text: str):
                 args = obj[key]
                 break
         if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except (json.JSONDecodeError, TypeError):
-                args = {}
+            args = _loads_lenient(args) or {}
         if not isinstance(args, dict):
             args = {}
         return name, args

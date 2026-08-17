@@ -344,6 +344,10 @@ def play_music(query: str = "") -> str:
     if platform.system() != "Darwin":
         return "Music control only works on macOS."
     query = (query or "").strip()
+    # Always ends by playing SOMETHING: try the named playlist, else shuffle the
+    # whole library. (A track-name filter was dropped because an empty match
+    # silently plays nothing without raising — reporting success while staying
+    # paused.) Reliability over precision: "play my music" must actually play.
     if query:
         q = query.replace("\\", "\\\\").replace('"', '\\"')
         script = (
@@ -353,12 +357,7 @@ def play_music(query: str = "") -> str:
             '  try\n'
             f'    play playlist "{q}"\n'
             '  on error\n'
-            '    try\n'
-            f'      play (every track of library playlist 1 whose name contains "{q}" '
-            f'or artist contains "{q}")\n'
-            '    on error\n'
-            '      play (library playlist 1)\n'
-            '    end try\n'
+            '    play (library playlist 1)\n'
             '  end try\n'
             'end tell'
         )
@@ -369,9 +368,16 @@ def play_music(query: str = "") -> str:
                   '  play (library playlist 1)\n'
                   'end tell')
     result = run_applescript(script)
-    if result.startswith("Done"):
-        return f"Playing '{query}' in Music." if query else "Playing your music."
-    return result
+    if not result.startswith("Done"):
+        return result
+    # Confirm playback actually started; if the named playlist matched nothing,
+    # shuffle the library so the user always hears music.
+    state = run_applescript('tell application "Music" to return player state as string')
+    if "playing" not in state.lower():
+        run_applescript('tell application "Music"\n  set shuffle enabled to true\n'
+                        '  play (library playlist 1)\nend tell')
+        return "Playing your music."
+    return f"Playing '{query}' in Music." if query else "Playing your music."
 
 
 def open_app(name: str) -> str:
