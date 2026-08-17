@@ -185,6 +185,11 @@ class Brain:
             )
         messages = [{"role": "system", "content": system}]
 
+        # Always-on grounding rules, appended regardless of the user's persona so
+        # a custom persona can't accidentally drop them. This is the fix for the
+        # model inventing weather/facts: it must ACT via tools and never fabricate.
+        messages.append({"role": "system", "content": self._grounding_rules()})
+
         facts = db.all_facts()
         if facts:
             lines = [f"- {k}: {c}" if k else f"- {c}" for k, c in facts]
@@ -200,6 +205,32 @@ class Brain:
         if not history or history[-1][1] != text:
             messages.append({"role": "user", "content": text})
         return messages
+
+    def _grounding_rules(self) -> str:
+        """Non-negotiable rules that keep the model factual and action-oriented.
+
+        Kept separate from the (user-editable) persona so it's always present.
+        Two jobs: (1) reach for tools to DO things and to fetch live data, and
+        (2) never invent facts — if a tool fails, say so plainly.
+        """
+        return (
+            "You are running on the user's real computer and can take real "
+            "actions through tools. Follow these rules strictly:\n"
+            "1. To act (open apps, run commands, control the machine, search, "
+            "check weather), CALL THE TOOL — do not just describe or pretend. "
+            "Local actions run immediately without asking for confirmation.\n"
+            "2. Your training knowledge is out of date. For anything current, "
+            "factual, or real-world — weather, news, prices, dates, people, "
+            "'today', 'now', 'latest' — you MUST call a tool (web_search, "
+            "get_weather, fetch_url) and answer FROM its result. Never answer "
+            "these from memory.\n"
+            "3. NEVER invent or guess facts, tool output, or results. If a tool "
+            "returns an error or nothing useful, tell the user plainly that you "
+            "couldn't get it — do not make something up to fill the gap.\n"
+            "4. Never claim a 'knowledge cutoff' as a reason; just use a tool.\n"
+            "5. After a tool runs, base your reply only on what it actually "
+            "returned. Keep replies concise and natural for being read aloud."
+        )
 
     # --- keyword fallback brain ---
     def _keyword_respond(self, text: str) -> str:

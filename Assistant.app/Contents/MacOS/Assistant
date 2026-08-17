@@ -1,0 +1,5 @@
+#!/bin/bash
+# Double-click launcher. Uses the project's ABSOLUTE path so this bundle works
+# no matter where it lives (project folder, Desktop, /Applications, the Dock).
+# run.sh forces the arm64 slice, so Finder/Rosetta launches don't crash on import.
+exec /Users/armand/projects/ai-assit/project_1/run.sh

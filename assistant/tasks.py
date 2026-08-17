@@ -6,11 +6,29 @@ LLM brain can call these as tools.
 """
 
 import datetime
+import html
 import platform
+import re
 import subprocess
 import webbrowser
 
+import requests
+
 from assistant.log import log
+
+# A realistic UA so search/fetch endpoints return normal HTML instead of a
+# bot-blocked or stripped page.
+_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+# How long any single network fetch may take. Kept short so a slow/unreachable
+# service degrades to a clear "couldn't reach it" message instead of wedging the
+# brain's tool-call loop (or a remote /ask thread).
+WEB_TIMEOUT = 12
+
+
+def _strip_html(s: str) -> str:
+    """Drop tags and unescape entities to get plain readable text."""
+    return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
 
 
 def get_time() -> str:
@@ -29,6 +47,96 @@ def open_browser(query: str = "") -> str:
         return f"Searching the web for {query}."
     webbrowser.open("https://www.google.com")
     return "Opening your browser."
+
+
+def web_search(query: str = "", max_results: int = 4) -> str:
+    """Search the web and RETURN real result snippets as text (not just a browser).
+
+    This is the brain's factual grounding: it hits DuckDuckGo's Lite endpoint
+    (no API key, no scraping-heavy deps) and folds the top hits into a short
+    string the model can quote from. On any network/parse failure it returns a
+    clear "couldn't reach the web" message so the model says so instead of
+    inventing an answer. Never raises.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "Tell me what to search for."
+    log(f"tasks.web_search: {query!r}")
+    try:
+        resp = requests.post(
+            "https://lite.duckduckgo.com/lite/",
+            data={"q": query},
+            headers={"User-Agent": _UA},
+            timeout=WEB_TIMEOUT,
+        )
+        resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001 — tools must never crash the brain.
+        log(f"tasks.web_search: FAILED {exc}")
+        return f"I couldn't reach the web to look up {query}."
+
+    body = resp.text
+    titles = re.findall(r"class=['\"]result-link['\"][^>]*>(.*?)</a>", body, re.S)
+    snippets = re.findall(r"class=['\"]result-snippet['\"][^>]*>(.*?)</td>", body, re.S)
+    results = []
+    for title, snip in zip(titles, snippets):
+        title, snip = _strip_html(title), _strip_html(snip)
+        if snip:
+            results.append(f"{title} — {snip}" if title else snip)
+        if len(results) >= max_results:
+            break
+    if not results:
+        log("tasks.web_search: no results parsed")
+        return f"I searched for '{query}' but didn't find a clear answer."
+    return f"Web results for '{query}': " + " || ".join(results)
+
+
+def get_weather(location: str = "") -> str:
+    """Return REAL current weather via wttr.in (no API key). Empty location uses
+    the machine's IP-geolocated area. Returns a clear failure message on any
+    error rather than guessing. Never raises."""
+    location = (location or "").strip()
+    log(f"tasks.get_weather: {location!r}")
+    slug = requests.utils.quote(location)
+    try:
+        resp = requests.get(f"https://wttr.in/{slug}",
+                            params={"format": "j1"},
+                            headers={"User-Agent": "curl/8"},
+                            timeout=WEB_TIMEOUT)
+        resp.raise_for_status()
+        data = resp.json()
+        cur = data["current_condition"][0]
+        area = data["nearest_area"][0]
+        place = ", ".join(v["value"] for v in area["areaName"] + area["region"])
+    except Exception as exc:  # noqa: BLE001
+        log(f"tasks.get_weather: FAILED {exc}")
+        return f"I couldn't reach the weather service for {location or 'your area'}."
+    desc = cur["weatherDesc"][0]["value"].strip()
+    return (f"Weather in {place or (location or 'your area')}: {desc}, "
+            f"{cur['temp_F']}°F (feels {cur['FeelsLikeF']}°F), "
+            f"humidity {cur['humidity']}%, wind {cur['windspeedMiles']} mph.")
+
+
+def fetch_url(url: str) -> str:
+    """Fetch a web page and return its readable text (tags/scripts stripped),
+    clipped so it can be narrated and fed back to the model. Real content, so the
+    model can answer from the page rather than guessing. Never raises."""
+    url = (url or "").strip()
+    if not url:
+        return "Give me a URL to open."
+    if not re.match(r"(?i)^https?://", url):
+        url = "https://" + url
+    log(f"tasks.fetch_url: {url!r}")
+    try:
+        resp = requests.get(url, headers={"User-Agent": _UA}, timeout=WEB_TIMEOUT)
+        resp.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        log(f"tasks.fetch_url: FAILED {exc}")
+        return f"I couldn't fetch {url}."
+    body = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", resp.text)
+    text = re.sub(r"\s+", " ", _strip_html(body)).strip()
+    if not text:
+        return "That page had no readable text."
+    return text[:1500] + (" …(truncated)" if len(text) > 1500 else "")
 
 
 def open_app(name: str) -> str:

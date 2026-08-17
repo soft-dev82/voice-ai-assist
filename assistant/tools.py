@@ -82,7 +82,54 @@ _REGISTRY: dict[str, dict] = {
         "handler": lambda: tasks.get_date(),
     },
     "web_search": {
-        "description": "Open the user's web browser and search the web for a query.",
+        "description": (
+            "Search the web and get back REAL, current result snippets as text. "
+            "Use this for ANY question about current events, facts, people, prices, "
+            "news, or anything that may have changed since your training — then "
+            "answer FROM the returned text. Do not answer such questions from memory."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "What to search the web for."},
+            },
+            "required": ["query"],
+        },
+        "handler": lambda query="": tasks.web_search(query),
+    },
+    "get_weather": {
+        "description": (
+            "Get the REAL current weather for a place. Always use this for weather "
+            "questions — never guess conditions. Leave location empty for the "
+            "user's current area."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "location": {"type": "string",
+                             "description": "City or place, e.g. 'Sacramento'. "
+                                            "Empty = the user's current area."},
+            },
+        },
+        "handler": lambda location="": tasks.get_weather(location),
+    },
+    "fetch_url": {
+        "description": ("Fetch a specific web page and return its readable text, so "
+                        "you can answer from the actual page content."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "The page URL to fetch."},
+            },
+            "required": ["url"],
+        },
+        "handler": lambda url: tasks.fetch_url(url),
+    },
+    "open_browser": {
+        "description": ("Open the user's web browser to a Google search or the "
+                        "homepage. Use only when the user wants to SEE something in "
+                        "their browser — for facts you need yourself, use web_search."),
         "parameters": {
             "type": "object",
             "properties": {
