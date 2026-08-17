@@ -121,6 +121,56 @@ def parse_prompted_action(text: str) -> dict | None:
     return None
 
 
+def salvage_tool_call(text: str):
+    """Recover a tool call a model dumped into its CONTENT as JSON instead of the
+    structured `tool_calls` field — a common small-model quirk (seen with
+    llama3.1 on complex arguments). Returns (name, args_dict) or None.
+
+    Tolerates the several shapes models emit:
+      {"name": N, "parameters": {...}}   {"name": N, "arguments": {...}}
+      {"function": {"name": N, "arguments": {...}}}
+      {"action": N, "args": {...}}
+    Args given as a JSON string are decoded; anything unparseable yields {}.
+    """
+    import json
+
+    if not text:
+        return None
+    stripped = _FENCE_RE.sub("", text.strip())
+    candidates = [stripped]
+    brace = re.search(r"\{.*\}", stripped, re.DOTALL)  # greedy: whole object
+    if brace:
+        candidates.append(brace.group(0))
+
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        fn = obj.get("function")
+        if isinstance(fn, dict):  # unwrap OpenAI-style {"function": {...}}
+            obj = fn
+        name = obj.get("name") or obj.get("action") or obj.get("tool")
+        if not isinstance(name, str) or not name:
+            continue
+        args = None
+        for key in ("arguments", "parameters", "args", "input"):
+            if key in obj:
+                args = obj[key]
+                break
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (json.JSONDecodeError, TypeError):
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
+        return name, args
+    return None
+
+
 def ollama_available(base_url: str) -> bool:
     """True if an Ollama server is reachable at base_url."""
     root = base_url.split("/v1")[0].rstrip("/")

@@ -195,6 +195,23 @@ _REGISTRY: dict[str, dict] = {
         },
         "handler": lambda items="", list_name="Reminders": tasks.add_reminders(items, list_name),
     },
+    "play_music": {
+        "description": (
+            "Play music in the Mac's Music app (same Apple Music library as the "
+            "user's iPhone). Use this for any 'play music / play my music / play "
+            "<playlist or artist>' request — do NOT hand-write AppleScript for it. "
+            "Empty query shuffles the whole library."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "Optional playlist, artist, or song. "
+                                         "Empty = shuffle the whole library."},
+            },
+        },
+        "handler": lambda query="": tasks.play_music(query),
+    },
     "run_applescript": {
         "description": (
             "Run an AppleScript to control ANY Mac app or system function — send "

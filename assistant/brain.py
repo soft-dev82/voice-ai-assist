@@ -83,7 +83,22 @@ class Brain:
 
             calls = llm.message_tool_calls(message)
             if not calls:
-                return (message.get("content") or "").strip() or self._keyword_respond(text)
+                content = (message.get("content") or "").strip()
+                # Small models sometimes dump the tool call into content as JSON
+                # instead of the structured tool_calls field. Rather than showing
+                # the user raw JSON, recover the call, run it, and let the model
+                # narrate the result on the next turn.
+                salvaged = llm.salvage_tool_call(content)
+                if salvaged and salvaged[0] in tools.tool_names():
+                    name, args = salvaged
+                    log(f"brain: salvaged tool call from content -> {name}")
+                    result = tools.run_tool(name, args)
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({"role": "user",
+                                     "content": f"Tool {name} result: {result}\n"
+                                                "Now reply to the user in plain text."})
+                    continue
+                return content or self._keyword_respond(text)
 
             # Append the assistant's tool_calls message verbatim BEFORE the tool
             # results (the API rejects the sequence otherwise). Keep content as-is
@@ -225,6 +240,8 @@ class Brain:
             "Reminders, syncs to iPhone), filling in sensible items yourself. Do "
             "NOT web-search for apps or explain how the user could do it — just "
             "do it, then tell them it's done.\n"
+            "1c. For music ('play my music', 'play <playlist/artist>'), call the "
+            "play_music tool — never hand-write AppleScript playlist IDs.\n"
             "1b. You have FULL control of this Mac and can do essentially anything "
             "the user could do by hand. For ANY request no specific tool covers, "
             "accomplish it yourself with run_command (any shell command — files, "

@@ -335,6 +335,45 @@ def run_applescript(script: str) -> str:
     return f"That automation didn't work: {err or out or 'unknown error'}"
 
 
+def play_music(query: str = "") -> str:
+    """Reliably start music in the macOS Music app. Empty query shuffles the
+    whole library; a query tries a matching playlist, then matching tracks by
+    name/artist, falling back to the shuffled library. (This controls the Mac's
+    Music app — the same Apple Music library as the user's iPhone; it can't push
+    playback onto the phone itself.) Never raises."""
+    if platform.system() != "Darwin":
+        return "Music control only works on macOS."
+    query = (query or "").strip()
+    if query:
+        q = query.replace("\\", "\\\\").replace('"', '\\"')
+        script = (
+            'tell application "Music"\n'
+            '  activate\n'
+            '  set shuffle enabled to true\n'
+            '  try\n'
+            f'    play playlist "{q}"\n'
+            '  on error\n'
+            '    try\n'
+            f'      play (every track of library playlist 1 whose name contains "{q}" '
+            f'or artist contains "{q}")\n'
+            '    on error\n'
+            '      play (library playlist 1)\n'
+            '    end try\n'
+            '  end try\n'
+            'end tell'
+        )
+    else:
+        script = ('tell application "Music"\n'
+                  '  activate\n'
+                  '  set shuffle enabled to true\n'
+                  '  play (library playlist 1)\n'
+                  'end tell')
+    result = run_applescript(script)
+    if result.startswith("Done"):
+        return f"Playing '{query}' in Music." if query else "Playing your music."
+    return result
+
+
 def open_app(name: str) -> str:
     """Open an application by name (cross-platform best effort)."""
     system = platform.system()
