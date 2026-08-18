@@ -43,6 +43,34 @@ def init():
             )
             """
         )
+    # Self-heal: strip any tool-call JSON that leaked into history so it can't
+    # keep poisoning the model's context on every launch.
+    removed = purge_tool_json_turns()
+    if removed:
+        from assistant.log import log
+        log(f"db.init: purged {removed} poisoned tool-call turn(s) from history")
+
+
+def purge_tool_json_turns() -> int:
+    """Delete assistant turns that are raw tool-call JSON which leaked into
+    history (from before the salvage fix). Left in place they poison context and
+    teach the model to emit JSON instead of talking. Only assistant-role turns
+    that look like a bare JSON object with tool-call keys are removed — real
+    conversation and all facts are untouched. Returns how many were deleted."""
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT id, content FROM turns WHERE role='assistant'").fetchall()
+        bad = []
+        for tid, content in rows:
+            s = (content or "").strip()
+            if s.startswith("{") and s.endswith("}") and any(
+                    marker in s for marker in
+                    ('"name"', '"parameters"', '"arguments"', '"action"',
+                     'tool_call', '"function"')):
+                bad.append((tid,))
+        if bad:
+            c.executemany("DELETE FROM turns WHERE id = ?", bad)
+    return len(bad)
 
 
 def log_turn(role: str, content: str):
@@ -101,6 +129,13 @@ def save_fact(content: str, key: str | None = None):
             "INSERT INTO facts (ts, key, content) VALUES (?, ?, ?)",
             (datetime.datetime.now().isoformat(timespec="seconds"), key, content),
         )
+
+
+def delete_fact(key: str) -> int:
+    """Remove a stored fact by key. Returns how many rows were deleted."""
+    with _connect() as c:
+        cur = c.execute("DELETE FROM facts WHERE key = ?", (key,))
+        return cur.rowcount
 
 
 def get_fact(key: str) -> str | None:

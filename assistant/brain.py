@@ -39,11 +39,32 @@ class Brain:
         provider = self._select_provider()
         if provider:
             try:
-                return self._llm_respond(text, provider)
+                return self._clean_reply(self._llm_respond(text, provider)) \
+                    or self._keyword_respond(text)
             except Exception as exc:
                 log(f"brain: provider failed ({exc}); using keyword fallback")
 
         return self._keyword_respond(text)
+
+    def _clean_reply(self, reply: str) -> str:
+        """Final safety net: never show the user a raw tool-call JSON blob that
+        slipped through (so it also never gets logged back into history). Catches
+        both parseable calls and malformed JSON that only *looks* like a call."""
+        r = (reply or "").strip()
+        looks_like_call = r.startswith("{") and (
+            llm.salvage_tool_call(r) is not None
+            or any(m in r for m in ('"name"', '"parameters"', '"arguments"',
+                                    '"action"', '"command"', '"function"',
+                                    'tool_call')))
+        if looks_like_call:
+            log("brain: suppressed a raw tool-call JSON reply")
+            return "Sorry — I got tangled up on that one. Could you try asking again?"
+        # Strip inline pseudo-tool-calls the model sometimes drops into prose,
+        # e.g. run_command("open -a 'Tea'") or play_music("x") — never show those.
+        for name in tools.tool_names():
+            r = re.sub(rf"\b{name}\s*\([^)]*\)", "", r)
+        r = re.sub(r"\s{2,}", " ", r).strip(" -–—:;,")
+        return r
 
     # --- LLM brain with tool-calling -----------------------------------------
     def _llm_respond(self, text: str, provider: dict) -> str:
@@ -98,6 +119,16 @@ class Brain:
                                      "content": f"Tool {name} result: {result}\n"
                                                 "Now reply to the user in plain text."})
                     continue
+                # Content that only LOOKS like a tool call (unknown tool or
+                # malformed JSON) — never show it. Force one plain-text answer.
+                if content.startswith("{"):
+                    log("brain: unrunnable tool-call content; forcing a plain reply")
+                    messages.append({"role": "user",
+                                     "content": "Reply to me directly in plain English "
+                                                "now — no JSON and no tool calls."})
+                    forced = llm.chat(messages, **provider)
+                    forced = forced.strip() if isinstance(forced, str) else ""
+                    return forced or self._keyword_respond(text)
                 return content or self._keyword_respond(text)
 
             # Append the assistant's tool_calls message verbatim BEFORE the tool
@@ -229,49 +260,27 @@ class Brain:
         (2) never invent facts — if a tool fails, say so plainly.
         """
         return (
-            "You are running on the user's real computer and can take real "
-            "actions through tools. Follow these rules strictly:\n"
-            "1. To act (open apps, run commands, control the machine, search, "
-            "check weather), CALL THE TOOL — do not just describe or pretend. "
-            "Local actions run immediately without asking for confirmation.\n"
-            "1a. When the user asks you to BUILD/MAKE/WRITE/CREATE a list, note, "
-            "or reminders (e.g. 'build me a grocery list'), actually create it: "
-            "call create_note (saves & opens a file) or add_reminders (Apple "
-            "Reminders, syncs to iPhone), filling in sensible items yourself. Do "
-            "NOT web-search for apps or explain how the user could do it — just "
-            "do it, then tell them it's done.\n"
-            "1c. For music ('play my music', 'play <playlist/artist>'), call the "
-            "play_music tool ONCE and nothing else — never also run AppleScript "
-            "and never use a playlist id. If play_music says it's playing, just "
-            "tell the user their music is playing.\n"
-            "1b. You have FULL control of this Mac and can do essentially anything "
-            "the user could do by hand. For ANY request no specific tool covers, "
-            "accomplish it yourself with run_command (any shell command — files, "
-            "system, CLI tools) or run_applescript (control any Mac app: Messages, "
-            "Mail, Calendar, Music, Finder, System Events UI clicks, volume, etc.). "
-            "Never reply that you can't do something or that the user should do it "
-            "themselves — work out the command or script and run it. Only ask the "
-            "user back when you truly lack needed info (a phone number, which file). "
-            "If several steps are needed, take them one tool call at a time.\n"
-            "2. Your training knowledge is out of date. For anything current, "
-            "factual, or real-world — weather, news, prices, dates, people, "
-            "'today', 'now', 'latest' — you MUST call a tool (web_search, "
-            "get_weather, research, fetch_url) and answer FROM its result. Never "
-            "answer these from memory.\n"
-            "3. For recommendations, comparisons, 'best/top X', reviews, or "
-            "anything that benefits from several sources, use the `research` tool "
-            "(it scans multiple sites). When you answer from web_search or "
-            "research, END with ONE short tag like '(Sources: nerdwallet.com, "
-            "investopedia.com)'. Keep it to that — no paragraph about sources, no "
-            "'I searched', no meta commentary. Never punt the user to go look "
-            "themselves — you already did.\n"
-            "4. NEVER invent or guess facts, tool output, or results. If a tool "
-            "returns an error or nothing useful, tell the user plainly that you "
-            "couldn't get it — do not make something up to fill the gap.\n"
-            "5. Never mention that you are an AI or language model, your training "
-            "data, or any 'knowledge cutoff'. Just use a tool and answer.\n"
-            "6. After a tool runs, base your reply only on what it actually "
-            "returned. Keep replies concise and natural for being read aloud."
+            "You run on the user's real Mac and can take real actions with tools. "
+            "Rules:\n"
+            "- The MOST IMPORTANT rule: once a tool returns a result, that result "
+            "is the truth. Answer using it and state it directly. Never say you "
+            "'don't have access', 'can't get it', or 'aren't sure' after a tool "
+            "already gave you the answer.\n"
+            "- To DO something — create a note/list (create_note), add reminders "
+            "(add_reminders), play music (play_music), open an app, or control the "
+            "Mac — call the tool and let it happen. Don't just describe it or "
+            "suggest apps. For anything with no specific tool, use run_command (any "
+            "shell command) or run_applescript (control any Mac app). You have full "
+            "control; don't tell the user to do it themselves.\n"
+            "- For current or factual info (weather, prices, news, 'today', 'now', "
+            "people), call a tool (get_weather, web_search, research) and answer "
+            "from what it returns — not from memory.\n"
+            "- Never invent facts or make up a tool's output. If a tool genuinely "
+            "failed, say so briefly in one sentence.\n"
+            "- Never mention being an AI, your training, or a knowledge cutoff.\n"
+            "- Keep replies short, complete, and natural to say aloud. Always give "
+            "the actual answer — never reply with only a source note or a fragment, "
+            "and never mention tool names or output JSON to the user."
         )
 
     # --- keyword fallback brain ---

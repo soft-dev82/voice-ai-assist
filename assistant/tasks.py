@@ -176,30 +176,64 @@ def research(query: str = "", num_sites: int = 3) -> str:
     return header + "\n\n".join(blocks)
 
 
+# WMO weather-interpretation codes (Open-Meteo) -> short human descriptions.
+_WEATHER_CODES = {
+    0: "Clear", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Foggy", 48: "Freezing fog", 51: "Light drizzle", 53: "Drizzle",
+    55: "Heavy drizzle", 56: "Freezing drizzle", 57: "Freezing drizzle",
+    61: "Light rain", 63: "Rain", 65: "Heavy rain", 66: "Freezing rain",
+    67: "Freezing rain", 71: "Light snow", 73: "Snow", 75: "Heavy snow",
+    77: "Snow grains", 80: "Rain showers", 81: "Rain showers",
+    82: "Heavy rain showers", 85: "Snow showers", 86: "Snow showers",
+    95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with hail",
+}
+
+
 def get_weather(location: str = "") -> str:
-    """Return REAL current weather via wttr.in (no API key). Empty location uses
-    the machine's IP-geolocated area. Returns a clear failure message on any
-    error rather than guessing. Never raises."""
+    """Return REAL current weather via Open-Meteo (no API key, reliable). A named
+    location is geocoded; an empty location is IP-geolocated. Returns a clear
+    failure message rather than guessing. Never raises."""
     location = (location or "").strip()
     log(f"tasks.get_weather: {location!r}")
-    slug = requests.utils.quote(location)
     try:
-        resp = requests.get(f"https://wttr.in/{slug}",
-                            params={"format": "j1"},
-                            headers={"User-Agent": "curl/8"},
-                            timeout=WEB_TIMEOUT)
-        resp.raise_for_status()
-        data = resp.json()
-        cur = data["current_condition"][0]
-        area = data["nearest_area"][0]
-        place = ", ".join(v["value"] for v in area["areaName"] + area["region"])
+        if location:
+            geo = requests.get("https://geocoding-api.open-meteo.com/v1/search",
+                              params={"name": location, "count": 1, "language": "en"},
+                              timeout=8)
+            geo.raise_for_status()
+            results = geo.json().get("results") or []
+            if not results:
+                return f"I couldn't find a place called {location}."
+            g = results[0]
+            lat, lon = g["latitude"], g["longitude"]
+            place = ", ".join(x for x in (g.get("name"), g.get("admin1"),
+                                          g.get("country")) if x)
+        else:
+            ip = requests.get("http://ip-api.com/json/",
+                             params={"fields": "city,regionName,country,lat,lon,status"},
+                             timeout=8)
+            ip.raise_for_status()
+            j = ip.json()
+            if j.get("status") != "success":
+                return "I couldn't work out your location for the weather."
+            lat, lon = j["lat"], j["lon"]
+            place = ", ".join(x for x in (j.get("city"), j.get("regionName"),
+                                          j.get("country")) if x)
+        wx = requests.get("https://api.open-meteo.com/v1/forecast", params={
+            "latitude": lat, "longitude": lon,
+            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,"
+                       "wind_speed_10m,weather_code",
+            "temperature_unit": "fahrenheit", "wind_speed_unit": "mph"}, timeout=8)
+        wx.raise_for_status()
+        cur = wx.json()["current"]
     except Exception as exc:  # noqa: BLE001
         log(f"tasks.get_weather: FAILED {exc}")
-        return f"I couldn't reach the weather service for {location or 'your area'}."
-    desc = cur["weatherDesc"][0]["value"].strip()
-    return (f"Weather in {place or (location or 'your area')}: {desc}, "
-            f"{cur['temp_F']}°F (feels {cur['FeelsLikeF']}°F), "
-            f"humidity {cur['humidity']}%, wind {cur['windspeedMiles']} mph.")
+        return f"I couldn't get the weather for {location or 'your area'} right now."
+    desc = _WEATHER_CODES.get(cur.get("weather_code"), "")
+    return (f"Weather in {place}: {desc + ', ' if desc else ''}"
+            f"{round(cur['temperature_2m'])}°F (feels "
+            f"{round(cur['apparent_temperature'])}°F), humidity "
+            f"{cur['relative_humidity_2m']}%, wind {round(cur['wind_speed_10m'])} mph.")
 
 
 def fetch_url(url: str) -> str:
