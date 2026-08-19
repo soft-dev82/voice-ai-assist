@@ -68,7 +68,7 @@ class SettingsDialog(QDialog):
         self.cloud_key.setEchoMode(QLineEdit.Password)
         self.cloud_key.setPlaceholderText("your API key / token")
         self.cloud_model = QLineEdit(s["cloud_model"])
-        self.cloud_model.setPlaceholderText("e.g. gpt-4o, claude-..., etc.")
+        self.cloud_model.setPlaceholderText("e.g. gpt-4o, mistral-large, etc.")
         form.addRow("Cloud URL", self.cloud_base)
         form.addRow("Cloud API key", self.cloud_key)
         form.addRow("Cloud model", self.cloud_model)

@@ -21,8 +21,8 @@ dist/
 .vscode/
 .idea/
 
-# Claude Code local settings
-.claude/
+# Local agent/editor settings
+.agent/
 
 # Local user settings (per-machine)
 user_settings.json

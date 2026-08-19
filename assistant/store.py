@@ -51,7 +51,7 @@ def set_setting(key: str, value):
 BRAIN_DEFAULTS = {
     "brain_mode": "auto",  # auto | local | cloud | keyword
     "ollama_base_url": "http://localhost:11434/v1",
-    "ollama_model": "llama3.1",
+    "ollama_model": "qwen2.5",
     "cloud_base_url": "",
     "cloud_api_key": "",
     "cloud_model": "",
