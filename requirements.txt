@@ -28,3 +28,5 @@ torchaudio==2.8.0
 # soundfile is used directly to read/write voice-sample wavs (coqui pulls it in,
 # but list it explicitly since our code imports it).
 soundfile
+# coqui-tts imports six without declaring it; voice cloning fails without it.
+six
