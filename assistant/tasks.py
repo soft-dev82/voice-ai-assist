@@ -51,12 +51,12 @@ def _http_get_text(url: str, timeout: int = WEB_TIMEOUT) -> str:
 
 def get_time() -> str:
     now = datetime.datetime.now()
-    return f"It's {now.strftime('%-I:%M %p')}."
+    return f"It's {now.hour % 12 or 12}:{now.strftime('%M %p')}."
 
 
 def get_date() -> str:
     now = datetime.datetime.now()
-    return f"Today is {now.strftime('%A, %B %-d, %Y')}."
+    return f"Today is {now.strftime('%A, %B')} {now.day}, {now.year}."
 
 
 def open_browser(query: str = "") -> str:
